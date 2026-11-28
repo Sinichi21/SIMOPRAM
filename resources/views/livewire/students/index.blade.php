@@ -92,16 +92,7 @@
 
             <div class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-start">
                 <div class="min-w-0 flex-1">
-                    <input
-                        type="file"
-                        wire:model="csvFile"
-                        accept=".csv,text/csv"
-                        class="block w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
-                    >
-
-                    @error('csvFile')
-                        <p class="mt-1 text-sm text-red-500">{{ $message }}</p>
-                    @enderror
+                    <x-file-upload model="csvFile" label="File impor anggota" :max-kb="5120" :confirm-saved="false" accept=".csv,.txt,text/csv" />
                 </div>
 
                 <button

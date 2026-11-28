@@ -181,7 +181,7 @@
                 @endunless
 
                 @can('letters.attachments')
-                    <div class="md:col-span-2"><label class="mb-1 block text-sm font-medium">Lampiran</label><input type="file" wire:model="attachments" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"></div>
+                    <div class="md:col-span-2"><x-file-upload model="attachments" label="Lampiran" multiple :max-files="null" :max-kb="5120" accept=".pdf,.jpg,.jpeg,.png,.doc,.docx" /></div>
                 @endcan
             </div>
 

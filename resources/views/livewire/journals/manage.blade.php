@@ -456,28 +456,7 @@
 
             <div class="mt-6">
 
-                <label class="mb-1 block text-sm font-medium">
-                    Lampiran
-                </label>
-
-                <input
-                    type="file"
-                    wire:model="attachments"
-                    multiple
-                    accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
-                    class="block w-full text-sm"
-                >
-
-                <p class="mt-1 text-xs text-zinc-500">
-                    Maksimal 10 file,
-                    masing-masing maksimal 8 MB.
-                </p>
-
-                @error('attachments.*')
-                    <p class="mt-1 text-sm text-red-500">
-                        {{ $message }}
-                    </p>
-                @enderror
+                <x-file-upload model="attachments" label="Lampiran Jurnal Kegiatan" multiple :max-files="10" :max-kb="8192" accept=".jpg,.jpeg,.png,.pdf,.doc,.docx" />
 
             </div>
 
@@ -494,7 +473,8 @@
                        text-sm font-medium
                        text-white
                        dark:bg-white
-                       dark:text-zinc-900"
+                       dark:text-zinc-900
+                       disabled:opacity-50"
             >
                 Simpan Jurnal
             </button>
@@ -520,7 +500,7 @@
         >
 
             <h2 class="mb-4 text-lg font-semibold">
-                Lampiran
+                Lampiran tersimpan
             </h2>
 
 
@@ -543,9 +523,7 @@
                         <div>
 
                             <a
-                                href="{{ Storage::disk('public')
-                                    ->url($attachment->path)
-                                }}"
+                                href="{{ route('journals.attachments.show', $attachment) }}"
                                 target="_blank"
                                 class="font-medium underline"
                              rel="noopener noreferrer">
@@ -561,7 +539,7 @@
                                     / 1024,
                                     1
                                 ) }}
-                                KB
+                                KB ? Tersimpan
                             </div>
 
                         </div>
@@ -618,7 +596,7 @@
 
                     <button
                         type="button"
-                        wire:click="publish"
+                        wire:click="publish" data-upload-guard
                         wire:confirm="
                             Publikasikan jurnal ini?
                         "

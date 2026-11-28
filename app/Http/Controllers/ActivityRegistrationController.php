@@ -10,6 +10,7 @@ use App\Services\ActivityEntryService;
 use App\Services\ActivityRegistrationService;
 use App\Services\GlobalActivityAccess;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -41,12 +42,12 @@ class ActivityRegistrationController extends Controller
         return $this->form($request, $activity);
     }
 
-    public function store(Request $request, int $activityId, ActivityEntryService $service): RedirectResponse
+    public function store(Request $request, int $activityId, ActivityEntryService $service): RedirectResponse|JsonResponse
     {
         $activity = $this->publicActivity($activityId);
         $service->save($activity, $request->only(['name', 'category', 'members', 'coach', 'reserve', 'answers', 'declaration', 'terms']), $request->file('files', []), $request->user());
 
-        return redirect()->route('public.activities.participants', $activityId)->with('status', 'Pendaftaran berhasil dan menunggu validasi pengelola. Link akses siswa/pembina dijadwalkan untuk dikirim langsung ke kontak masing-masing.');
+        return $this->uploadResponse($request, redirect()->route('public.activities.participants', $activityId)->with('status', 'Pendaftaran berhasil dan menunggu validasi pengelola. Link akses siswa/pembina dijadwalkan untuk dikirim langsung ke kontak masing-masing.'));
     }
 
     public function adminCreate(Request $request, int $activityId): View
@@ -66,14 +67,14 @@ class ActivityRegistrationController extends Controller
         return $this->form($request, $activity, $entry, true);
     }
 
-    public function adminStore(Request $request, int $activityId, ActivityEntryService $service, ?int $entryId = null): RedirectResponse
+    public function adminStore(Request $request, int $activityId, ActivityEntryService $service, ?int $entryId = null): RedirectResponse|JsonResponse
     {
         $activity = Activity::withoutGlobalScope('school')->whereNull('school_id')->findOrFail($activityId);
         app(GlobalActivityAccess::class)->authorize($activity);
         $entry = $entryId ? $activity->entries()->findOrFail($entryId) : null;
         $service->save($activity, $request->only(['name', 'category', 'members', 'coach', 'reserve', 'answers', 'declaration', 'terms']), $request->file('files', []), $request->user(), $entry, true);
 
-        return redirect()->route('admin.activity-participants', $activityId)->with('status', 'Data peserta disimpan dan perlu divalidasi. Akses anggota baru dijadwalkan untuk dikirim.');
+        return $this->uploadResponse($request, redirect()->route('admin.activity-participants', $activityId)->with('status', 'Data peserta disimpan dan perlu divalidasi. Akses anggota baru dijadwalkan untuk dikirim.'));
     }
 
     public function attachment(int $activityId, int $entryId, int $index): BinaryFileResponse

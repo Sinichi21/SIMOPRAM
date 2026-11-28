@@ -482,9 +482,7 @@
                             @error('receiptCashEntryId') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                         </div>
                         <div>
-                            <label for="finance-receipt-file" class="mb-1.5 block text-sm font-medium">Bukti PDF/JPG/PNG (maks. 8 MB)</label>
-                            <input id="finance-receipt-file" type="file" wire:model="receiptAttachment" accept=".pdf,.jpg,.jpeg,.png" class="block w-full text-sm">
-                            @error('receiptAttachment') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                            <x-file-upload model="receiptAttachment" label="Bukti kas" :max-kb="8192" accept=".pdf,.jpg,.jpeg,.png" />
                         </div>
                         <div class="flex items-end">
                             <button type="submit" wire:loading.attr="disabled" wire:target="receiptAttachment,uploadCashEvidence" class="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">Arsipkan bukti</button>

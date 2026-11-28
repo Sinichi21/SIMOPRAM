@@ -57,6 +57,30 @@ test('unsafe attachments are rejected', function () {
     $this->assertDatabaseCount('complaints', 0);
 });
 
+test('multipart progress requests receive a redirect only after the attachment is stored', function () {
+    Storage::fake('local');
+    $this->withHeader('Accept', 'application/json');
+
+    $this->post(route('complaints.public.store'), [
+        ...complaintPayload(),
+        'attachment' => UploadedFile::fake()->create('bukti.pdf', 20, 'application/pdf'),
+    ])->assertOk()->assertExactJson(['redirect' => route('complaints.public')])
+        ->assertSessionHas('complaint-reference');
+
+    Storage::disk('local')->assertExists(Complaint::query()->sole()->attachment_path);
+});
+
+test('multipart progress requests receive JSON validation errors without saving invalid files', function () {
+    $this->withHeader('Accept', 'application/json');
+
+    $this->post(route('complaints.public.store'), [
+        ...complaintPayload(),
+        'attachment' => UploadedFile::fake()->create('bukti.pdf', 5121, 'application/pdf'),
+    ])->assertUnprocessable()->assertJsonValidationErrors('attachment');
+
+    $this->assertDatabaseCount('complaints', 0);
+});
+
 test('tracking requires the correct public reference and email and escapes content', function () {
     $record = Complaint::factory()->create(['body' => '<script>alert(1)</script>', 'response' => 'Pengaduan sudah diperiksa.', 'status' => 'resolved']);
 

@@ -165,9 +165,7 @@
                         @error('skOfficerId') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                     </div>
                     <div>
-                        <label for="sk-attachment" class="mb-1 block text-sm font-medium">Bukti SK (PDF/JPG/PNG, maks. 8 MB)</label>
-                        <input id="sk-attachment" type="file" wire:model="skAttachment" accept=".pdf,.jpg,.jpeg,.png" class="block w-full text-sm">
-                        @error('skAttachment') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
+                        <x-file-upload model="skAttachment" label="Lampiran SK" :max-kb="8192" accept=".pdf,.jpg,.jpeg,.png" />
                     </div>
                     <div class="flex items-end">
                         <button type="submit" wire:loading.attr="disabled" wire:target="skAttachment,uploadOfficerSk" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">Simpan Lampiran SK</button>

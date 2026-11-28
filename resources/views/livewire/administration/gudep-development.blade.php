@@ -125,10 +125,7 @@
                         </select>
                         @error('evidenceAchievementId')<span class="text-red-600">{{ $message }}</span>@enderror
                     </label>
-                    <label class="text-sm">Piagam/Sertifikat/Bukti (PDF/JPG/PNG, maks. 8 MB)
-                        <input type="file" wire:model="evidenceAttachment" accept=".pdf,.jpg,.jpeg,.png" class="mt-1 block w-full text-sm">
-                        @error('evidenceAttachment')<span class="text-red-600">{{ $message }}</span>@enderror
-                    </label>
+                    <x-file-upload model="evidenceAttachment" label="Piagam, sertifikat, atau bukti" :max-kb="8192" accept=".pdf,.jpg,.jpeg,.png" />
                     <div class="flex items-end">
                         <button type="submit" wire:loading.attr="disabled" wire:target="evidenceAttachment,uploadEvidence" class="rounded-lg bg-emerald-700 px-4 py-2 text-sm text-white disabled:opacity-60">Arsipkan Bukti</button>
                     </div>

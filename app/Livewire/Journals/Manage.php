@@ -8,18 +8,26 @@ use App\Models\AttendanceSession;
 use App\Models\Journal;
 use App\Models\JournalAttachment;
 use App\Support\SchoolContext;
+use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithFileUploads;
+use Throwable;
 
 class Manage extends Component
 {
     use WithFileUploads;
 
+    #[Locked]
     public int $activityId;
 
+    #[Locked]
     public ?int $journalId = null;
 
     public ?int $attendance_session_id = null;
@@ -152,6 +160,12 @@ class Manage extends Component
             ],
 
             'attachments.*' => [
+                'bail',
+                function (string $attribute, mixed $file, Closure $fail): void {
+                    if (! $file instanceof TemporaryUploadedFile || ! $file->exists()) {
+                        $fail('File sementara tidak tersedia. Hapus file tersebut dan unggah kembali.');
+                    }
+                },
                 'file',
                 'mimes:jpg,jpeg,png,pdf,doc,docx',
                 'max:8192',
@@ -161,177 +175,99 @@ class Manage extends Component
 
     public function save(): void
     {
-        $permission =
-            $this->journalId
-                ? 'journals.update'
-                : 'journals.create';
+        $schoolId = app(SchoolContext::class)->id();
+        abort_unless($schoolId && auth()->user()->can($this->journalId ? 'journals.update' : 'journals.create'), 403);
+        abort_if($this->attachments !== [] && ! auth()->user()->can('journals.attachments'), 403);
 
-        abort_unless(
-            auth()->user()->can(
-                $permission
-            ),
-            403
-        );
+        $validated = $this->validate();
+        $writtenPaths = [];
 
-        if ($this->journalId) {
-            $existingJournal =
-                Journal::query()
-                    ->findOrFail(
-                        $this->journalId
-                    );
+        try {
+            $journal = DB::transaction(function () use ($schoolId, $validated, &$writtenPaths): Journal {
+                $activity = Activity::query()->where('school_id', $schoolId)
+                    ->lockForUpdate()->findOrFail($this->activityId);
 
-            abort_if(
-                $existingJournal->status ===
-                    'published'
-                &&
-                ! auth()->user()->can(
-                    'journals.publish'
-                ),
-                403,
-                'Jurnal yang sudah dipublikasikan tidak dapat diubah.'
-            );
+                $journal = Journal::query()->where('activity_id', $activity->id)->lockForUpdate()->first();
+                if ($journal?->id !== $this->journalId) {
+                    throw ValidationException::withMessages(['attachments' => 'Jurnal berubah sejak formulir dibuka. Muat ulang halaman sebelum menyimpan.']);
+                }
+
+                abort_if($journal?->status === 'published' && ! auth()->user()->can('journals.publish'),
+                    403, 'Jurnal yang sudah dipublikasikan tidak dapat diubah.');
+
+                $data = [
+                    'activity_id' => $activity->id,
+                    'attendance_session_id' => $validated['attendance_session_id'] ?: null,
+                    'objective' => $this->nullableText($validated['objective']),
+                    'material' => $this->nullableText($validated['material']),
+                    'activity_description' => trim($validated['activity_description']),
+                    'result' => $this->nullableText($validated['result']),
+                    'evaluation' => $this->nullableText($validated['evaluation']),
+                    'follow_up' => $this->nullableText($validated['follow_up']),
+                    'notes' => $this->nullableText($validated['notes']),
+                    'updated_by' => auth()->id(),
+                ];
+
+                if ($journal) {
+                    $journal->update($data);
+                } else {
+                    $journal = Journal::query()->create($data + ['created_by' => auth()->id(), 'status' => 'draft']);
+                }
+
+                $this->storeAttachments($journal, $validated['attachments'], $writtenPaths);
+
+                return $journal;
+            });
+        } catch (Throwable $exception) {
+            if ($writtenPaths !== []) {
+                Storage::disk('local')->delete($writtenPaths);
+            }
+
+            throw $exception;
         }
 
-        $validated =
-            $this->validate();
-
-        $activity =
-            Activity::query()
-                ->findOrFail(
-                    $this->activityId
-                );
-
-        $journal =
-            DB::transaction(
-                function () use (
-                    $activity,
-                    $validated
-                ): Journal {
-
-                    $data = [
-                        'activity_id' => $activity->id,
-
-                        'attendance_session_id' => $validated[
-                                'attendance_session_id'
-                            ] ?: null,
-
-                        'objective' => $this->nullableText(
-                            $validated['objective']
-                        ),
-
-                        'material' => $this->nullableText(
-                            $validated['material']
-                        ),
-
-                        'activity_description' => trim(
-                            $validated[
-                                'activity_description'
-                            ]
-                        ),
-
-                        'result' => $this->nullableText(
-                            $validated['result']
-                        ),
-
-                        'evaluation' => $this->nullableText(
-                            $validated['evaluation']
-                        ),
-
-                        'follow_up' => $this->nullableText(
-                            $validated['follow_up']
-                        ),
-
-                        'notes' => $this->nullableText(
-                            $validated['notes']
-                        ),
-
-                        'updated_by' => auth()->id(),
-                    ];
-
-                    if ($this->journalId) {
-
-                        $journal =
-                            Journal::query()
-                                ->findOrFail(
-                                    $this->journalId
-                                );
-
-                        $journal->update(
-                            $data
-                        );
-
-                        return $journal;
-                    }
-
-                    $data['created_by'] =
-                        auth()->id();
-
-                    $data['status'] =
-                        'draft';
-
-                    return Journal::query()
-                        ->create($data);
-                }
-            );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Lampiran
-        |--------------------------------------------------------------------------
-        */
-
-        $this->storeAttachments(
-            $journal
-        );
-
-        $this->journalId =
-            $journal->id;
-
+        $this->journalId = $journal->id;
         $this->attachments = [];
 
-        session()->flash(
-            'success',
-            'Jurnal kegiatan berhasil disimpan.'
-        );
+        session()->flash('success', 'Jurnal kegiatan berhasil disimpan.');
     }
 
-    protected function storeAttachments(
-        Journal $journal
-    ): void {
-        if (empty($this->attachments)) {
-            return;
-        }
+    /**
+     * @param  list<TemporaryUploadedFile>  $attachments
+     * @param  list<string>  $writtenPaths
+     */
+    protected function storeAttachments(Journal $journal, array $attachments, array &$writtenPaths): void
+    {
+        $disk = Storage::disk('local');
+        foreach ($attachments as $attachment) {
+            $uploadKey = hash('sha256', $attachment->getFilename());
+            $directory = "journal-uploads/{$journal->school_id}/{$journal->id}/{$uploadKey}";
 
-        $schoolId =
-            app(SchoolContext::class)
-                ->id();
+            if ($journal->attachments()->whereLike('path', $directory.'/%')->exists()) {
+                continue;
+            }
 
-        foreach (
-            $this->attachments as $attachment
-        ) {
-            $path =
-                $attachment->store(
-                    "journals/{$schoolId}/{$journal->id}",
-                    'public'
-                );
+            $path = $directory.'/'.Str::uuid();
+            $writtenPaths[] = $path;
+            $stream = $attachment->readStream();
 
-            JournalAttachment::query()
-                ->create([
-                    'journal_id' => $journal->id,
+            try {
+                if (! is_resource($stream) || ! $disk->put($path, $stream)) {
+                    throw ValidationException::withMessages(['attachments' => 'Lampiran gagal disimpan. Silakan coba kembali.']);
+                }
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
 
-                    'uploaded_by' => auth()->id(),
-
-                    'original_name' => $attachment
-                        ->getClientOriginalName(),
-
-                    'path' => $path,
-
-                    'mime_type' => $attachment
-                        ->getMimeType(),
-
-                    'size_bytes' => $attachment
-                        ->getSize(),
-                ]);
+            $journal->attachments()->create([
+                'uploaded_by' => auth()->id(),
+                'original_name' => $attachment->getClientOriginalName(),
+                'path' => $path,
+                'mime_type' => $attachment->getMimeType(),
+                'size_bytes' => $attachment->getSize(),
+            ]);
         }
     }
 
@@ -353,7 +289,7 @@ class Manage extends Component
                 )
                 ->findOrFail($id);
 
-        Storage::disk('public')
+        Storage::disk($attachment->storageDisk())
             ->delete(
                 $attachment->path
             );

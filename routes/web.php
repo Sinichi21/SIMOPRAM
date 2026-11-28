@@ -43,9 +43,11 @@ use App\Livewire\PeopleMerge\Index as PeopleMergeIndex;
 use App\Livewire\RoleManagement\Index as RoleManagementIndex;
 use App\Livewire\Settings\LandingContent;
 use App\Livewire\SystemRoleManagement\Index as SystemRoleManagementIndex;
+use App\Models\JournalAttachment;
 use App\Support\ModuleWorkspace;
 use App\Support\SchoolContext;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Storage;
 
 /*
 |--------------------------------------------------------------------------
@@ -582,6 +584,21 @@ Route::middleware([
             ->name(
                 'journals.manage'
             );
+
+        Route::get('/jurnal/lampiran/{attachment}', function (int $attachment) {
+            $schoolId = app(SchoolContext::class)->id();
+            abort_unless($schoolId, 404);
+            $file = JournalAttachment::query()->where('school_id', $schoolId)
+                ->whereHas('journal')->findOrFail($attachment);
+            $disk = Storage::disk($file->storageDisk());
+            abort_unless($disk->exists($file->path), 404);
+
+            return $disk->download($file->path, $file->original_name, [
+                'Cache-Control' => 'private, no-store',
+                'X-Content-Type-Options' => 'nosniff',
+                'Content-Type' => $file->mime_type,
+            ]);
+        })->middleware('can:journals.view')->name('journals.attachments.show');
 
         /*
         |--------------------------------------------------------------------------
