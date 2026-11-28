@@ -53,7 +53,7 @@
                            text-zinc-700
                            dark:text-zinc-300"
                 >
-                    {{ $announcement->body }}
+                    <x-rich-content :value="$announcement->body" />
                 </div>
 
             </article>

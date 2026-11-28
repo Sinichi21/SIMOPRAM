@@ -1004,10 +1004,7 @@ AGENDA MENDATANG + PENGUMUMAN
                                text-zinc-600
                                dark:text-zinc-300"
                     >
-                        {{ \Illuminate\Support\Str::limit(
-                            $announcement->body,
-                            150
-                        ) }}
+                        {{ \App\Services\RichText::excerpt($announcement->body, 150) }}
                     </p>
                 </article>
 

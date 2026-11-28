@@ -4,6 +4,7 @@ namespace App\Livewire\Settings;
 
 use App\Models\LandingPageSetting;
 use App\Models\School;
+use App\Services\RichText;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Layout;
@@ -37,6 +38,11 @@ class LandingContent extends Component
         $this->content = $school
             ? collect($this->fields())->map(fn (array $field, string $key): mixed => $school->$key ?? ($field['default'] ?? ''))->all()
             : LandingPageSetting::contentForPage();
+        foreach ($this->fields() as $key => $field) {
+            if (($field['type'] ?? null) === 'rich-text') {
+                $this->content[$key] = RichText::stored($this->content[$key] ?? null) ?? '';
+            }
+        }
     }
 
     public function save(): void
@@ -48,9 +54,16 @@ class LandingContent extends Component
             'logoUpload' => $school ? ['nullable', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048'] : ['prohibited'],
             'removeHero' => ['boolean'], 'removeLogo' => ['boolean']];
         foreach ($fields as $key => $field) {
-            $rules['content.'.$key] = $field['rules'] ?? ['required', ($field['type'] ?? '') === 'email' ? 'email' : 'string', 'max:3000'];
+            $rules['content.'.$key] = ($field['type'] ?? null) === 'rich-text'
+                ? RichText::rules(3000, required: $key !== 'profile')
+                : ($field['rules'] ?? ['required', ($field['type'] ?? '') === 'email' ? 'email' : 'string', 'max:3000']);
         }
         $validated = $this->validate($rules, [], collect($fields)->mapWithKeys(fn (array $field, string $key): array => ['content.'.$key => $field['label']])->all());
+        foreach ($fields as $key => $field) {
+            if (($field['type'] ?? null) === 'rich-text') {
+                $validated['content'][$key] = RichText::stored($validated['content'][$key] ?? null);
+            }
+        }
         $record = $school ?? LandingPageSetting::firstOrNew(['key' => 'global']);
         if ($school) {
             $record->fill($validated['content']);
@@ -92,7 +105,7 @@ class LandingContent extends Component
 
         return [
             'tagline' => ['label' => 'Judul utama / tagline', 'rules' => ['nullable', 'string', 'max:180']],
-            'profile' => ['label' => 'Profil gugus depan', 'type' => 'textarea', 'rules' => ['nullable', 'string', 'max:3000']],
+            'profile' => ['label' => 'Profil gugus depan', 'type' => 'rich-text'],
             'primary_color' => ['label' => 'Warna utama', 'default' => '#166534', 'rules' => ['required', 'regex:/^#[0-9a-fA-F]{6}$/']],
             'email' => ['label' => 'Email sekolah', 'type' => 'email', 'rules' => ['nullable', 'email', 'max:150']],
             'phone' => ['label' => 'Telepon sekolah', 'rules' => ['nullable', 'string', 'max:30']],

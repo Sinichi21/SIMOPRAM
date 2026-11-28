@@ -340,7 +340,7 @@ class LpjReportService
                     if ($isCancelled) {
                         $reason = $cancelled
                             ->map(function (Activity $activity): string {
-                                $description = trim((string) $activity->description);
+                                $description = RichText::text($activity->description);
 
                                 return $description !== ''
                                     ? $description
@@ -568,7 +568,7 @@ class LpjReportService
                 ->values();
         }
 
-        $description = trim((string) $activity->description);
+        $description = RichText::text($activity->description);
 
         return collect([
             $description !== '' ? $description : $activity->title,

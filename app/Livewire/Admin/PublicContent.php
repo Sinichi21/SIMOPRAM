@@ -9,6 +9,7 @@ use App\Services\ActivityHierarchyService;
 use App\Services\ContentMediaService;
 use App\Services\GlobalActivityAccess;
 use App\Services\PublishedContentDocuments;
+use App\Services\RichText;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -115,7 +116,7 @@ class PublicContent extends Component
         $this->validate([
             'parentActivityId' => ['nullable', 'integer', 'min:1'],
             'title' => ['required', 'string', 'max:200'],
-            'body' => ['required', 'string', 'max:20000'],
+            'body' => RichText::rules(20000, required: true),
             'status' => ['required', $activity ? 'in:draft,published,ongoing,completed,cancelled' : 'in:draft,published'],
             'publishedAt' => ['nullable', 'date'],
             'expiresAt' => ['nullable', 'date', ...($this->publishedAt !== '' ? ['after:publishedAt'] : [])],
@@ -132,7 +133,7 @@ class PublicContent extends Component
                 'published_at' => $this->status === 'draft' ? null : ($this->publishedAt ?: now()),
             ]);
             if ($activity) {
-                $record->fill(['description' => $this->body, 'location' => $this->location, 'activity_type' => $this->activityType,
+                $record->fill(['description' => RichText::stored($this->body), 'location' => $this->location, 'activity_type' => $this->activityType,
                     'start_at' => $this->startsAt, 'end_at' => $this->endsAt, 'registration_open' => $this->registrationOpen]);
                 if (! auth()->user()->isSuperAdmin() && (! $record->exists || $record->approval_status !== 'approved')) {
                     $record->forceFill(['organizer_school_id' => $record->organizer_school_id ?? $this->requestSchoolId,
@@ -140,7 +141,7 @@ class PublicContent extends Component
                         'reviewed_by' => null, 'reviewed_at' => null, 'rejection_reason' => null]);
                 }
             } else {
-                $record->fill(['body' => $this->body, 'expires_at' => $this->expiresAt ?: null, 'updated_by' => auth()->id()]);
+                $record->fill(['body' => RichText::stored($this->body), 'expires_at' => $this->expiresAt ?: null, 'updated_by' => auth()->id()]);
             }
             if (! $record->exists) {
                 $record->created_by = auth()->id();
@@ -164,7 +165,7 @@ class PublicContent extends Component
         $this->title = $record->title;
         $this->existingAttachments = collect($record->attachments ?? [])->map(fn (array $file): array => ['name' => $file['name']])->all();
         $this->reset('publishedDocumentIds', 'attachmentUploads', 'removeAttachmentIndexes', 'bannerUpload', 'removeBanner');
-        $this->body = ($this->kind === 'activities' ? $record->description : $record->body) ?? '';
+        $this->body = RichText::stored($this->kind === 'activities' ? $record->description : $record->body) ?? '';
         $this->status = $record->status;
         $this->publishedAt = $record->published_at?->format('Y-m-d\TH:i') ?? '';
         if ($this->kind === 'activities') {

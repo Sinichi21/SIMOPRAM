@@ -33,7 +33,7 @@
                     <div><dt class="text-sm text-zinc-500">Sasaran informasi</dt><dd class="mt-1 font-semibold">Masyarakat umum</dd></div>
                 </dl>
             @endif
-            <div class="whitespace-pre-line break-words leading-8 text-zinc-600 dark:text-zinc-300">{{ strip_tags($body ?? '') ?: 'Deskripsi belum tersedia.' }}</div>
+            <x-rich-content :value="$body ?: 'Deskripsi belum tersedia.'" class="leading-8 text-zinc-600 dark:text-zinc-300" />
             @php($contentAttachments = $activity?->attachments ?? ($announcement ?? null)?->attachments ?? [])
             @if($contentAttachments)<section class="space-y-3"><h2 class="text-xl font-bold">Lampiran</h2>@foreach($contentAttachments as $index => $file)<flux:button :href="route('public.content.attachment', [$activity ? 'activities' : 'announcements', $activity?->id ?? $announcement->id, $index])" target="_blank" rel="noopener noreferrer">Lihat {{ $file['name'] }}</flux:button>@endforeach</section>@endif
             @if ($activity?->location)

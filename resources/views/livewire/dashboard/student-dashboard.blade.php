@@ -1066,12 +1066,7 @@
                                             dark:text-zinc-400"
                                     >
                                         {{
-                                            \Illuminate\Support\Str::limit(
-                                                strip_tags(
-                                                    $announcement->body
-                                                ),
-                                                180
-                                            )
+                                            \App\Services\RichText::excerpt($announcement->body, 180)
                                         }}
                                     </div>
 

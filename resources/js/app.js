@@ -6,3 +6,5 @@ import './letters-editor.js';
 import './inventory-loan-scanner.js';
 
 import './file-upload.js';
+
+import './rich-text-editor.js';

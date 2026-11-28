@@ -70,25 +70,7 @@
 
         <div class="mt-4">
 
-            <label class="mb-1 block text-sm font-medium">
-                Isi Pengumuman *
-            </label>
-
-            <textarea
-                wire:model="body"
-                rows="8"
-                class="w-full rounded-lg
-                       border border-zinc-300
-                       px-3 py-2
-                       dark:border-zinc-700
-                       dark:bg-zinc-800"
-            ></textarea>
-
-            @error('body')
-                <p class="mt-1 text-sm text-red-500">
-                    {{ $message }}
-                </p>
-            @enderror
+            <x-rich-text-editor wire:model="body" label="Isi Pengumuman" required />
 
         </div>
 

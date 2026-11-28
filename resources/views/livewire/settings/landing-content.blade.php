@@ -10,15 +10,19 @@
         <section class="grid gap-5 rounded-3xl border border-zinc-200 bg-white p-6 sm:grid-cols-2 dark:border-zinc-700 dark:bg-zinc-900">
             <h2 class="text-xl font-bold sm:col-span-2">Konten halaman</h2>
             @foreach ($fields as $key => $field)
-                <div wire:key="content-{{ $key }}" @class(['sm:col-span-2' => ($field['type'] ?? '') === 'textarea'])>
-                    @if (($field['type'] ?? '') === 'textarea')
+                <div wire:key="content-{{ $key }}" @class(['sm:col-span-2' => in_array($field['type'] ?? '', ['textarea', 'rich-text'], true)])>
+                    @if (($field['type'] ?? '') === 'rich-text')
+                        <x-rich-text-editor :model="'content.'.$key" :label="$field['label']" :profile="$school ? 'full' : 'standard'" :required="! $school" />
+                    @elseif (($field['type'] ?? '') === 'textarea')
                         <flux:textarea wire:model="content.{{ $key }}" :label="$field['label']" rows="4" />
                     @elseif (($field['type'] ?? '') === 'checkbox')
                         <flux:checkbox wire:model="content.{{ $key }}" :label="$field['label']" />
                     @else
                         <flux:input wire:model="content.{{ $key }}" :label="$field['label']" :type="$field['type'] ?? 'text'" />
                     @endif
-                    <flux:error name="content.{{ $key }}" />
+                    @unless (($field['type'] ?? '') === 'rich-text')
+                        <flux:error name="content.{{ $key }}" />
+                    @endunless
                 </div>
             @endforeach
             <flux:error name="content" />

@@ -9,6 +9,7 @@ use App\Models\ScoutUnit;
 use App\Services\ContentMediaService;
 use App\Services\NotificationService;
 use App\Services\PublishedContentDocuments;
+use App\Services\RichText;
 use App\Support\SchoolContext;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -74,8 +75,7 @@ class Manage extends Component
             $announcement->title;
         $this->existingAttachments = collect($announcement->attachments ?? [])->map(fn (array $file): array => ['name' => $file['name']])->all();
 
-        $this->body =
-            $announcement->body;
+        $this->body = RichText::stored($announcement->body) ?? '';
 
         $this->is_public =
             $announcement->is_public;
@@ -140,11 +140,7 @@ class Manage extends Component
                 'max:200',
             ],
 
-            'body' => [
-                'required',
-                'string',
-                'max:20000',
-            ],
+            'body' => RichText::rules(20000, required: true),
 
             'is_public' => [
                 'boolean',
@@ -288,9 +284,7 @@ class Manage extends Component
                         $validated['title']
                     ),
 
-                    'body' => trim(
-                        $validated['body']
-                    ),
+                    'body' => RichText::stored($validated['body']),
 
                     'is_public' => $validated[
                             'is_public'
