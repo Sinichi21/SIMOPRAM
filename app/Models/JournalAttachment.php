@@ -26,6 +26,11 @@ class JournalAttachment extends Model
         );
     }
 
+    public function storageDisk(): string
+    {
+        return str_starts_with($this->path, 'journal-uploads/') ? 'local' : 'public';
+    }
+
     public function uploader(): BelongsTo
     {
         return $this->belongsTo(

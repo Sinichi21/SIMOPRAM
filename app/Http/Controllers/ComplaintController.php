@@ -7,6 +7,7 @@ use App\Models\Complaint;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -23,11 +24,11 @@ class ComplaintController extends Controller
         return view('complaints.public', ['trackedComplaint' => null]);
     }
 
-    public function publicStore(StoreComplaintRequest $request): RedirectResponse
+    public function publicStore(StoreComplaintRequest $request): RedirectResponse|JsonResponse
     {
         $complaint = $this->createComplaint($request, false);
 
-        return to_route('complaints.public')->with('complaint-reference', $complaint->reference);
+        return $this->uploadResponse($request, to_route('complaints.public')->with('complaint-reference', $complaint->reference));
     }
 
     public function track(Request $request): View
@@ -70,12 +71,12 @@ class ComplaintController extends Controller
         ]);
     }
 
-    public function store(StoreComplaintRequest $request): RedirectResponse
+    public function store(StoreComplaintRequest $request): RedirectResponse|JsonResponse
     {
         abort_unless(app(SchoolContext::class)->hasSchool(), 409, 'Pilih sekolah aktif terlebih dahulu.');
         $complaint = $this->createComplaint($request, true);
 
-        return to_route('complaints.show', $complaint->id)->with('success', 'Pengaduan berhasil dikirim ke pengelola sekolah.');
+        return $this->uploadResponse($request, to_route('complaints.show', $complaint->id)->with('success', 'Pengaduan berhasil dikirim ke pengelola sekolah.'));
     }
 
     public function show(Request $request, int $complaint): View

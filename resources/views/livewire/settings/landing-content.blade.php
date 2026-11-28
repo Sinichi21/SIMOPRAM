@@ -25,9 +25,8 @@
         </section>
         <section class="grid gap-6 rounded-3xl border border-zinc-200 bg-white p-6 sm:grid-cols-2 dark:border-zinc-700 dark:bg-zinc-900">
             <div class="space-y-4">
-                <flux:input type="file" wire:model="heroUpload" label="Foto utama" accept="image/jpeg,image/png,image/webp" />
+                <x-file-upload model="heroUpload" label="Foto utama" :max-kb="4096" accept=".jpg,.jpeg,.png,.webp" />
                 <p class="text-xs text-zinc-500">JPG, PNG, atau WebP. Maksimal 4 MB.</p>
-                <flux:error name="heroUpload" />
                 @if ($heroImage)
                     <img src="{{ Storage::disk('public')->url($heroImage) }}" alt="Foto utama saat ini" class="aspect-video w-full rounded-2xl object-cover">
                     <flux:checkbox wire:model="removeHero" label="Hapus foto utama" />
@@ -35,9 +34,8 @@
             </div>
             @if ($school)
                 <div class="space-y-4">
-                    <flux:input type="file" wire:model="logoUpload" label="Logo sekolah" accept="image/jpeg,image/png,image/webp" />
+                    <x-file-upload model="logoUpload" label="Logo sekolah" :max-kb="2048" accept=".jpg,.jpeg,.png,.webp" />
                     <p class="text-xs text-zinc-500">JPG, PNG, atau WebP. Maksimal 2 MB.</p>
-                    <flux:error name="logoUpload" />
                     @if ($logoImage)
                         <img src="{{ Storage::disk('public')->url($logoImage) }}" alt="Logo saat ini" class="size-24 rounded-xl object-contain">
                         <flux:checkbox wire:model="removeLogo" label="Hapus logo" />
@@ -48,7 +46,6 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
             <flux:button :href="$school ? route('schools.landing', $school) : route('home')" target="_blank" rel="noopener">Lihat halaman publik</flux:button>
             <flux:button type="submit" variant="primary" wire:loading.attr="disabled" wire:target="save,heroUpload,logoUpload">Simpan konten</flux:button>
-            <span wire:loading wire:target="heroUpload,logoUpload" class="text-sm text-zinc-500">Mengunggah gambar…</span>
         </div>
     </form>
     @if ($school)

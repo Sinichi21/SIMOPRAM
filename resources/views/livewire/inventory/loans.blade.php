@@ -191,7 +191,7 @@
                         @if (in_array($event->event_type, ['handover', 'return', 'damage', 'loss'], true) && (auth()->user()?->can($event->event_type === 'handover' ? 'inventory.handover.process' : 'inventory.returns.process')))
                             <form method="POST" enctype="multipart/form-data" action="{{ route('inventory.loans.evidence.store', ['event' => $event->id]) }}" class="mt-2 flex flex-wrap items-center gap-2">
                                 @csrf
-                                <label class="text-xs">Foto kondisi barang <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required class="text-xs" /></label>
+                                <x-file-upload name="photo" label="Foto kondisi barang" :max-kb="5120" accept=".jpg,.jpeg,.png,.webp" required />
                                 <button type="submit" class="rounded border px-2 py-1 text-xs">Unggah Bukti</button>
                             </form>
                         @endif

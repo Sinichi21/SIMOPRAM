@@ -11,9 +11,8 @@
         </div>
         <flux:error name="publishedDocumentIds" />
     </fieldset>
-    <flux:input type="file" wire:model="attachmentUploads" label="Lampiran agenda / pengumuman" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx" />
+    <x-file-upload model="attachmentUploads" label="Lampiran agenda / pengumuman" multiple :max-files="10" :max-kb="5120" accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.xls,.xlsx" />
     <flux:text>Maksimal 10 lampiran, masing-masing 5 MB. PDF, gambar, Word, atau Excel.</flux:text>
     @foreach($existingAttachments as $index => $file)<flux:checkbox wire:model="removeAttachmentIndexes" :value="(string) $index" :label="'Hapus: '.$file['name']" />@endforeach
-    @if($withBanner ?? false)<flux:input type="file" wire:model="bannerUpload" label="Banner kegiatan (maksimal 5 MB)" accept=".jpg,.jpeg,.png,.webp" /><flux:checkbox wire:model="removeBanner" label="Hapus banner sebelumnya" />@endif
-    <p wire:loading wire:target="attachmentUploads,bannerUpload" class="text-sm">Mengunggah berkas…</p>
+    @if($withBanner ?? false)<x-file-upload model="bannerUpload" label="Banner kegiatan" :max-kb="5120" accept=".jpg,.jpeg,.png,.webp" /><flux:checkbox wire:model="removeBanner" label="Hapus banner sebelumnya" />@endif
 </div>

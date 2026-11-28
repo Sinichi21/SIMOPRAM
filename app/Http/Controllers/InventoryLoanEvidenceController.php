@@ -76,7 +76,7 @@ class InventoryLoanEvidenceController extends Controller
             return (new InventoryRecordResource($evidence))->response()->setStatusCode(201);
         }
 
-        return back()->with('status', 'Foto bukti transaksi berhasil disimpan.');
+        return $this->uploadResponse($request, back()->with('status', 'Foto bukti transaksi berhasil disimpan.'));
     }
 
     public function show(Request $request, int $evidence): Response
