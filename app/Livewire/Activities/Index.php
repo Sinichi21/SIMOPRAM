@@ -10,6 +10,7 @@ use App\Services\ActivityAssignmentFilter;
 use App\Services\ActivityHierarchyService;
 use App\Services\ContentMediaService;
 use App\Services\PublishedContentDocuments;
+use App\Services\RichText;
 use App\Support\SchoolContext;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -184,11 +185,7 @@ class Index extends Component
                 'max:10',
             ],
 
-            'description' => [
-                'nullable',
-                'string',
-                'max:5000',
-            ],
+            'description' => RichText::rules(5000),
 
             'location' => [
                 'nullable',
@@ -303,9 +300,7 @@ class Index extends Component
                         ? (int) $validated['routine_session_no']
                         : null,
 
-                    'description' => filled($validated['description'])
-                            ? trim($validated['description'])
-                            : null,
+                    'description' => RichText::stored($validated['description']),
 
                     'location' => filled($validated['location'])
                             ? trim($validated['location'])
@@ -412,8 +407,7 @@ class Index extends Component
         $this->routine_session_no =
             $activity->routine_session_no;
 
-        $this->description =
-            $activity->description ?? '';
+        $this->description = RichText::stored($activity->description) ?? '';
 
         $this->location =
             $activity->location ?? '';

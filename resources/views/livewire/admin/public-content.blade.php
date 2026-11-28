@@ -9,7 +9,7 @@
     <form wire:submit="save" class="space-y-5 rounded-xl border border-zinc-200 bg-white p-6 dark:bg-zinc-900">
         <flux:heading size="lg">{{ $editingId ? 'Edit informasi' : 'Buat informasi' }}</flux:heading>
         <flux:input wire:model="title" label="Judul" required maxlength="200" />
-        <flux:textarea wire:model="body" label="Isi lengkap / deskripsi" rows="6" required />
+        <x-rich-text-editor wire:model="body" :label="$kind === 'activities' ? 'Deskripsi Kegiatan' : 'Isi Pengumuman'" required />
         @if ($kind === 'activities')
             <flux:select wire:model="parentActivityId" label="Agenda induk (opsional)"><option value="">Agenda utama / berdiri sendiri</option>@if($parentActivityId && ! $parentActivities->contains('id', $parentActivityId))<option value="{{ $parentActivityId }}">Agenda induk saat ini</option>@endif @foreach($parentActivities as $parent)<option value="{{ $parent->id }}">{{ $parent->title }}</option>@endforeach</flux:select>
             <flux:text>Pilih agenda induk untuk membuat subagenda, misalnya lomba pionering di dalam Pandu Trisma Cup. Peserta, registrasi, penilaian, dan delegasi dikelola per subagenda.</flux:text>

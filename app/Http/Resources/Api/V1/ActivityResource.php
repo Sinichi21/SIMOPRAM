@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources\Api\V1;
 
+use App\Services\RichText;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -19,7 +20,7 @@ class ActivityResource extends JsonResource
             'title' => $this->title,
             'activity_type' => $this->activity_type,
             'routine_session_no' => $this->routine_session_no,
-            'description' => $this->description,
+            'description' => $this->description === null ? null : RichText::text($this->description),
             'location' => $this->location,
             'start_at' => $this->start_at,
             'end_at' => $this->end_at,

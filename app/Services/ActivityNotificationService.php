@@ -32,7 +32,7 @@ class ActivityNotificationService
             ."\nJadwal: ".$activity->start_at?->format('d-m-Y H:i').' sampai '.$activity->end_at?->format('d-m-Y H:i').' ('.config('app.timezone').')'
             ."\nLokasi: ".($activity->location ?: 'Belum ditentukan');
         if (isset($changed['description'])) {
-            $body .= "\n\n".strip_tags($activity->description ?? '');
+            $body .= "\n\n".RichText::text($activity->description);
         }
         if ($activity->school_id === null && $activity->is_public && in_array($activity->status, ['published', 'ongoing', 'completed'], true)
             && (! $activity->published_at || $activity->published_at->lte(now()))) {

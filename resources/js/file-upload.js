@@ -106,6 +106,7 @@ export function createUploader({ model, multiple, maxFiles, maxKb, accept, confi
             this.form?.addEventListener('submit', submitHandler, true);
             if (!model) return;
             const saveAction = this.form?.getAttribute('wire:submit');
+            const ownerId = this.$wire.$id;
             const emptySelection = value => value == null || value === '' || (Array.isArray(value) && !value.length);
 
             stopWatching = this.$wire.$watch(model, value => {
@@ -114,7 +115,8 @@ export function createUploader({ model, multiple, maxFiles, maxKb, accept, confi
                 }
             });
 
-            stopIntercepting = this.$wire.$interceptMessage(({ message, onSuccess, onError, onFailure, onCancel, onFinish }) => {
+            stopIntercepting = window.Livewire.interceptMessage(({ message, onSuccess, onError, onFailure, onCancel, onFinish }) => {
+                if (message.component.id !== ownerId) return;
                 const actions = [...message.actions];
                 const saveIndex = saveAction ? actions.findIndex(action => action.name === saveAction) : -1;
                 if (confirmSaved && saveIndex !== -1) {

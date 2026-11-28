@@ -41,6 +41,7 @@ test('regular activities require and store a routine session number', function (
         ->set('academic_year_id', $academicYear->id)
         ->set('semester_id', $semester->id)
         ->set('title', 'Latihan Rutin Sesi Dua')
+        ->set('description', '<h3>Materi</h3><p>Belajar <strong>peta</strong>.</p>')
         ->set('activity_type', 'regular')
         ->set('routine_session_no', null)
         ->set('start_at', '2026-09-11T15:00')
@@ -56,6 +57,8 @@ test('regular activities require and store a routine session number', function (
     expect(Activity::query()
         ->where('title', 'Latihan Rutin Sesi Dua')
         ->value('routine_session_no'))->toBe(2);
+    expect(Activity::query()->where('title', 'Latihan Rutin Sesi Dua')->value('description'))
+        ->toBe('<h3>Materi</h3><p>Belajar <strong>peta</strong>.</p>');
 });
 
 test('special activities do not keep a routine session number', function () {
