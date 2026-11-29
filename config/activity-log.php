@@ -15,7 +15,7 @@ return [
         'assessments' => 'Penilaian', 'grades' => 'Nilai', 'letters' => 'Persuratan',
         'archives' => 'Arsip', 'users' => 'Pengguna', 'roles' => 'Hak Akses',
         'schools' => 'Sekolah', 'messaging' => 'Pesan', 'settings' => 'Pengaturan',
-        'reports' => 'Laporan', 'inventory' => 'Inventaris',
+        'reports' => 'Laporan', 'inventory' => 'Inventaris', 'blog' => 'Blog',
     ],
     'roles' => [
         'super_admin' => 'Super Admin', 'school_admin' => 'Admin Sekolah',

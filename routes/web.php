@@ -105,6 +105,8 @@ Route::livewire('/register', Register::class)->middleware('guest')->name('regist
 Route::get('/pengaduan', [ComplaintController::class, 'publicForm'])->name('complaints.public');
 Route::post('/pengaduan', [ComplaintController::class, 'publicStore'])->middleware('throttle:5,1')->name('complaints.public.store');
 Route::post('/pengaduan/lacak', [ComplaintController::class, 'track'])->middleware('throttle:10,1')->name('complaints.track');
+require __DIR__.'/blog.php';
+
 Route::get('/s/{school:slug}', [LandingPageController::class, 'school'])->name('schools.landing');
 Route::get('/s/{school:slug}/pengumuman/{announcementId}', [LandingPageController::class, 'announcement'])->whereNumber('announcementId')->name('schools.announcements.show');
 Route::get('/s/{school:slug}/kegiatan/{activityId}', [LandingPageController::class, 'activity'])->whereNumber('activityId')->name('schools.activities.show');

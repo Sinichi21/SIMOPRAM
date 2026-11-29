@@ -95,6 +95,15 @@ final class ModuleWorkspace
                     self::link('Dokumen Terbit & Verifikasi', 'reports.published-documents.index', 'report_verifications.view', ['reports.published-documents.*', 'reports.verify']),
                 ],
             ],
+            'blog' => [
+                'title' => 'Blog',
+                'description' => 'Artikel sekolah, publikasi SIMPRAM, dan moderasi.',
+                'icon' => 'newspaper',
+                'links' => [
+                    self::link('Blog Sekolah', 'blog.admin.school', 'blog.view', ['blog.admin.preview']),
+                    self::link('Blog Global', 'blog.admin.global', null, scope: 'global', superAdmin: true),
+                ],
+            ],
             'sistem' => [
                 'title' => 'Manajemen Sistem',
                 'description' => 'Data sekolah, akun pengguna, peran, dan konfigurasi sistem.',

@@ -8,6 +8,7 @@ use App\Models\Announcement;
 use App\Models\LandingPageSetting;
 use App\Models\School;
 use App\Services\ActivityJudgeService;
+use App\Services\BlogService;
 use App\Services\PublicAssessmentService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -38,7 +39,7 @@ class LandingPageController extends Controller
         $announcements = $this->publicAnnouncements(Announcement::query()->whereNull('school_id'))->latest('published_at')->limit(6)->get();
         $activities = $this->publicActivities(Activity::query()->whereNull('school_id'))->latest('start_at')->limit(6)->get();
 
-        return view('landing.index', compact('schools', 'search', 'content', 'heroImage', 'announcements', 'activities'));
+        return view('landing.index', compact('schools', 'search', 'content', 'heroImage', 'announcements', 'activities') + $this->landingBlog());
     }
 
     // public function school(School $school): View
@@ -147,7 +148,18 @@ class LandingPageController extends Controller
             );
         });
 
-        return view('landing.school', compact('school'));
+        return view('landing.school', compact('school') + $this->landingBlog($school->id));
+    }
+
+    private function landingBlog(?int $schoolId = null): array
+    {
+        $blog = app(BlogService::class);
+        $blogSettings = $blog->settings($schoolId);
+        $blogPosts = $blogSettings->enabled && $blogSettings->show_landing
+            ? $blog->publicPosts($schoolId)->limit(min(6, $blogSettings->landing_limit))->get()
+            : collect();
+
+        return compact('blogSettings', 'blogPosts');
     }
 
     public function announcement(School $school, int $announcementId): View
