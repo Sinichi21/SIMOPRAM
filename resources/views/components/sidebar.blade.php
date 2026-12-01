@@ -2,6 +2,7 @@
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
 <head>
     @include('partials.head')
+    <meta name="csrf-token" content="{{ csrf_token() }}">
 </head>
 
 <body class="simpram-app min-h-screen bg-[#f7f5ee] text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
@@ -394,6 +395,9 @@
         <flux:spacer />
 
         <x-area-navigation />
+        @if (auth()->user()?->is_active)
+            <livewire:notifications.inbox :compact="true" />
+        @endif
     </flux:header>
 
     {{-- =====================================================

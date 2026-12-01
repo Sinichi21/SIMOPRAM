@@ -246,9 +246,7 @@
 
                     <input
                         type="search"
-                        wire:model.live.debounce.400ms="
-                            search
-                        "
+                        wire:model.live.debounce.400ms="search"
                         placeholder="
                             Cari dokumen, nomor,
                             atau kode...
@@ -613,7 +611,7 @@
 
                             @if (
                                 $status
-                                === 'valid'
+                                === 'valid' && in_array($document->id, $downloadableDocumentIds, true)
                             )
 
                                 <a

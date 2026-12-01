@@ -176,12 +176,17 @@ class MyDocuments extends Component
             )
             ->paginate(12);
 
+        $downloadableDocumentIds = $documents->getCollection()
+            ->filter(fn ($document): bool => $access->mayDownloadArchive($document))
+            ->modelKeys();
+
         return view(
             'livewire.student.my-documents',
             [
                 'student' => $student,
 
                 'documents' => $documents,
+                'downloadableDocumentIds' => $downloadableDocumentIds,
 
                 'documentTypes' => $documentTypes,
 

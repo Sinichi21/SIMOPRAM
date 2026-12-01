@@ -7,7 +7,10 @@ use App\Models\LetterField;
 use App\Models\LetterType;
 use App\Models\ReportVerification;
 use App\Models\School;
+use App\Models\User;
+use App\Notifications\DocumentIssued;
 use App\Support\SchoolContext;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -123,6 +126,9 @@ class ExternalDocumentRegistry
         }
 
         $document->forceFill(['registry_status' => $status])->save();
+        if ($status === 'issued') {
+            $this->notifyRecipients($document);
+        }
         $this->audit->record(
             action: 'document.external.'.$status,
             subject: $document,
@@ -133,6 +139,30 @@ class ExternalDocumentRegistry
         );
 
         return $document;
+    }
+
+    private function notifyRecipients(ReportVerification $document): void
+    {
+        $identities = collect($document->metadata['recipients'] ?? [])
+            ->where('type', 'registered')->groupBy('identity_type');
+        if ($identities->isEmpty()) {
+            return;
+        }
+
+        $schoolId = $document->school_id;
+        $people = $identities->get('person', collect())->pluck('identity_id');
+        $students = $identities->get('student', collect())->pluck('identity_id');
+        $coaches = $identities->get('coach', collect())->pluck('identity_id');
+        User::query()->where('is_active', true)
+            ->whereHas('schoolMemberships', fn (Builder $membership) => $membership
+                ->where('school_id', $schoolId)->where('is_active', true)->whereNull('left_at'))
+            ->where(fn (Builder $user) => $user
+                ->whereIn('person_id', $people)
+                ->orWhereHas('student', fn (Builder $student) => $student->where('school_id', $schoolId)
+                    ->where(fn (Builder $identity) => $identity->whereIn('id', $students)->orWhereIn('person_id', $people)))
+                ->orWhereHas('coach', fn (Builder $coach) => $coach->where('school_id', $schoolId)
+                    ->where(fn (Builder $identity) => $identity->whereIn('id', $coaches)->orWhereIn('person_id', $people))))
+            ->eachById(fn (User $recipient) => $recipient->notify(new DocumentIssued($schoolId)), 100);
     }
 
     private function schoolId(): int

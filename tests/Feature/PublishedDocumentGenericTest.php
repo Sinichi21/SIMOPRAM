@@ -47,4 +47,25 @@ class PublishedDocumentGenericTest extends TestCase
 
         $this->assertSame('Dokumen berklasifikasi Rahasia', $document->publicTitle());
     }
+
+    public function test_public_verification_hides_internal_revocation_reason(): void
+    {
+        $school = School::factory()->create();
+        app(SchoolContext::class)->set($school);
+
+        $document = app(ReportVerificationService::class)->issueDocument(
+            schoolId: $school->id,
+            documentType: 'letter',
+            sourceType: Letter::class,
+            sourceId: 999,
+            snapshotChecksum: str_repeat('a', 64),
+            documentNumber: '49/02/IX.26/04.007-008-C',
+            title: 'Pemberitahuan Kegiatan',
+        );
+        $document->update(['revoked_at' => now(), 'revocation_reason' => 'Informasi pribadi dalam catatan pencabutan']);
+
+        $this->get(route('reports.verify', $document->code))
+            ->assertSee('Dokumen Dicabut')
+            ->assertDontSee('Informasi pribadi dalam catatan pencabutan');
+    }
 }

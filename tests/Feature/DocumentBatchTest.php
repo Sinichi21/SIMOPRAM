@@ -35,7 +35,10 @@ beforeEach(function () {
 
 test('the wizard reserves and issues one collective document from a mixed roster', function () {
     $person = Person::query()->create(['name' => 'Siswa Barung']);
-    Student::factory()->create(['school_id' => app(SchoolContext::class)->id(), 'person_id' => $person->id, 'name' => 'Siswa Barung']);
+    $schoolId = app(SchoolContext::class)->id();
+    $recipient = User::factory()->create();
+    $recipient->schoolMemberships()->create(['school_id' => $schoolId]);
+    Student::factory()->create(['school_id' => $schoolId, 'person_id' => $person->id, 'user_id' => $recipient->id, 'name' => 'Siswa Barung']);
 
     Livewire::test(Index::class)
         ->assertSee('Terbitkan massal')
@@ -65,13 +68,21 @@ test('the wizard reserves and issues one collective document from a mixed roster
     $document = $batch->documents()->sole();
     $number = $document->document_number;
     expect($document->metadata['recipients'])->toHaveCount(2);
+    $verificationUrl = route('reports.verify', $document->code);
+    expect($recipient->notifications()->count())->toBe(0);
+    $this->get($verificationUrl)->assertSee('Nomor dokumen telah dialokasikan, tetapi dokumen belum resmi diterbitkan.');
     $person->update(['name' => 'Nama baru']);
 
     Livewire::test(Index::class)->call('processBatch', $batch->id, 'issued')->assertHasNoErrors();
+    app(BulkDocumentRegistry::class)->transition($batch->id, 'issued', null);
+    expect($recipient->notifications()->sole()->data)->toBe([
+        'title' => 'Dokumen telah diterbitkan untuk Anda',
+        'school_id' => $schoolId,
+    ]);
     expect($document->fresh()->document_number)->toBe($number);
     expect($batch->fresh()->status)->toBe('issued');
     $this->get(route('reports.published-documents.show', $document->code))->assertSee('Siswa Barung')->assertDontSee('Nama baru');
-    $this->get(route('reports.verify', $document->code))->assertDontSee('Siswa Barung')->assertDontSee('Tamu Kegiatan');
+    $this->get($verificationUrl)->assertSee('Dokumen Telah Terbit')->assertDontSee('Siswa Barung')->assertDontSee('Tamu Kegiatan');
     $exports = Livewire::test(Index::class)
         ->call('exportBatch', $batch->id, 'csv')->assertFileDownloaded('batch-'.$batch->id.'.csv');
     $csv = base64_decode(data_get($exports->effects, 'download.content'));
@@ -93,15 +104,32 @@ test('an individual batch produces unique numbers and repeated requests reuse th
     ];
     $token = str_repeat('a', 48);
 
-    $batch = $service->create($data, 'individual', null, [], "Panitia Satu\nPanitia Dua", $token, 'draft');
-    $retry = $service->create($data, 'individual', null, [], "Panitia Satu\nPanitia Dua", $token, 'draft');
+    $names = implode("\n", array_map(fn (int $index): string => 'Panitia '.$index, range(1, 100)));
+    $batch = $service->create($data, 'individual', null, [], $names, $token, 'draft');
+    $retry = $service->create($data, 'individual', null, [], $names, $token, 'draft');
     $service->transition($batch->id, 'issued', null);
     $service->transition($batch->id, 'issued', null);
 
     expect($retry->id)->toBe($batch->id);
-    expect($batch->documents()->whereNotNull('issued_at')->distinct()->pluck('document_number'))->toHaveCount(2);
+    expect($batch->documents()->whereNotNull('issued_at')->distinct()->pluck('document_number'))->toHaveCount(100);
+    expect($batch->documents()->distinct()->pluck('code'))->toHaveCount(100);
     $this->assertDatabaseCount('document_batches', 1);
-    $this->assertDatabaseCount('report_verifications', 2);
+    $this->assertDatabaseCount('report_verifications', 100);
+});
+
+test('recipient search matches canonical names without expanding wildcards or including another school', function () {
+    $person = Person::query()->create(['name' => 'Komang Putri']);
+    Student::factory()->create(['school_id' => app(SchoolContext::class)->id(), 'person_id' => $person->id, 'name' => 'Nama Profil Lokal']);
+    $foreignPerson = Person::query()->create(['name' => 'Komang Putri Luar']);
+    Student::factory()->create(['school_id' => School::factory()->create()->id, 'person_id' => $foreignPerson->id, 'name' => 'Nama Profil Luar']);
+
+    Livewire::test(Index::class)->call('openRegistry')
+        ->set('bulkSearch', 'komang put')
+        ->assertSee('1 anggota ditemukan')->assertSee('Nama Profil Lokal')->assertDontSee('Nama Profil Luar')
+        ->call('toggleRecipient', 'person:'.$person->id)
+        ->set('bulkSearch', '%')
+        ->assertSee('Tidak ada anggota yang sesuai dengan filter.')
+        ->assertSee('Penerima terpilih (1)');
 });
 
 test('recipient resolution and batch actions enforce the active school', function () {

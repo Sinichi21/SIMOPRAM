@@ -39,6 +39,7 @@ use App\Livewire\Administration\GudepProgramPlanner;
 use App\Livewire\Auth\Register;
 use App\Livewire\Inventory\Index;
 use App\Livewire\Inventory\Loans;
+use App\Livewire\Notifications\Inbox;
 use App\Livewire\PeopleMerge\Index as PeopleMergeIndex;
 use App\Livewire\RoleManagement\Index as RoleManagementIndex;
 use App\Livewire\Settings\LandingContent;
@@ -102,6 +103,7 @@ Route::livewire('/admin/people/merge', PeopleMergeIndex::class)
     ->middleware('auth')
     ->name('admin.people.merge');
 Route::livewire('/register', Register::class)->middleware('guest')->name('register');
+Route::livewire('/notifikasi', Inbox::class)->middleware(['auth', 'school'])->name('notifications.index');
 Route::get('/pengaduan', [ComplaintController::class, 'publicForm'])->name('complaints.public');
 Route::post('/pengaduan', [ComplaintController::class, 'publicStore'])->middleware('throttle:5,1')->name('complaints.public.store');
 Route::post('/pengaduan/lacak', [ComplaintController::class, 'track'])->middleware('throttle:10,1')->name('complaints.track');

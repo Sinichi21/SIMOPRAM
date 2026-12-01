@@ -17,7 +17,7 @@
     <header class="header"><div class="eyebrow">SIMPRAM</div><h1>Verifikasi Dokumen</h1><p class="subtitle">Memeriksa identitas penerbitan dan integritas dokumen resmi SIMPRAM tanpa menampilkan isi privat dokumen.</p></header>
     <section class="content">
         @if ($status === 'reserved')
-            <div class="status superseded"><strong>Nomor Direservasi — Belum Terbit</strong>Nomor ini telah dialokasikan untuk dokumen yang sedang disiapkan.</div>
+            <div class="status superseded"><strong>Nomor Direservasi — Belum Terbit</strong>Nomor dokumen telah dialokasikan, tetapi dokumen belum resmi diterbitkan.</div>
         @elseif ($status === 'cancelled')
             <div class="status revoked"><strong>Registrasi Dibatalkan</strong>Nomor yang pernah dialokasikan tetap tercatat.</div>
         @elseif ($status === 'valid' && $verification->registry_status === 'issued')
@@ -29,7 +29,7 @@
         @elseif ($status === 'superseded')
             <div class="status superseded"><strong>Dokumen Versi Lama</strong>Dokumen pernah diterbitkan resmi, tetapi sumber snapshot kemudian diperbarui.</div>
         @else
-            <div class="status revoked"><strong>Dokumen Dicabut</strong>Dokumen ini telah dicabut dari daftar dokumen resmi.@if($verification->revocation_reason) Alasan: {{ $verification->revocation_reason }} @endif</div>
+            <div class="status revoked"><strong>Dokumen Dicabut</strong>Dokumen ini telah dicabut dari daftar dokumen resmi.</div>
         @endif
         <div class="grid">
             <div class="item"><div class="label">Sekolah</div><div class="value">{{ $school?->name ?? '-' }}</div></div>

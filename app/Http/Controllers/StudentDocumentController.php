@@ -50,9 +50,7 @@ class StudentDocumentController extends Controller
         );
 
         abort_unless(
-            filled(
-                $document->file_path
-            ),
+            $access->mayDownloadArchive($document),
             404,
             'Arsip dokumen belum tersedia.'
         );

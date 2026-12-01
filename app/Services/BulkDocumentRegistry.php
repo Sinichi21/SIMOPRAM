@@ -23,7 +23,7 @@ use ZipArchive;
 
 class BulkDocumentRegistry
 {
-    public const MAX_RECIPIENTS = 50;
+    public const MAX_RECIPIENTS = 100;
 
     public function __construct(
         private ExternalDocumentRegistry $registry,
@@ -75,7 +75,14 @@ class BulkDocumentRegistry
             ])->toBase()->unionAll($coaches->selectRaw("CASE WHEN person_id IS NULL THEN 'coach' ELSE 'person' END AS identity_type, COALESCE(person_id, id) AS identity_id, name, 'coach' AS membership, is_active AS active, position AS class_name, NULL AS level_name, NULL AS unit_name")->toBase());
         $matches = DB::query()->fromSub($profiles, 'profiles');
         foreach (preg_split('/\s+/u', trim(mb_substr($search, 0, 100)), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $word) {
-            $matches->whereLike('name', '%'.$word.'%');
+            $pattern = '%'.strtr($word, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $matches->where(function (QueryBuilder $query) use ($pattern): void {
+                $query->whereRaw("profiles.name LIKE ? ESCAPE '!'", [$pattern])
+                    ->orWhereExists(DB::table('people')->selectRaw('1')
+                        ->where('profiles.identity_type', 'person')
+                        ->whereColumn('people.id', 'profiles.identity_id')
+                        ->whereRaw("people.name LIKE ? ESCAPE '!'", [$pattern]));
+            });
         }
 
         return DB::query()->fromSub(
