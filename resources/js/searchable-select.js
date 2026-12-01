@@ -57,19 +57,16 @@
         if (!active) return;
         const { select } = active;
         if (!eligible(select) || option.disabled || option.parentElement?.disabled || !select.contains(option)) return;
-        const previous = Array.from(select.selectedOptions);
         if (select.multiple) {
             option.selected = !option.selected;
         } else {
             select.selectedIndex = option.index;
         }
-        const changed = select.multiple || previous[0] !== option;
         if (select.multiple) render();
         else close(true);
-        if (changed) {
-            select.dispatchEvent(new Event('input', { bubbles: true }));
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+        // The browser can display the first option before the form model has a value.
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     function render() {
