@@ -179,7 +179,7 @@ class RolePermissionSeeder extends Seeder
             'inventory.audit.view',
         ];
 
-        foreach ($permissions as $permission) {
+        foreach (array_merge($permissions, config('blog.permissions')) as $permission) {
             Permission::firstOrCreate([
                 'name' => $permission,
                 'guard_name' => 'web',

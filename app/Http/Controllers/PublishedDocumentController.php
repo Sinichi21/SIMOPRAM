@@ -2,26 +2,37 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AssessmentAuditLog;
 use App\Models\ReportVerification;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 class PublishedDocumentController extends Controller
 {
-    public function show(Request $request, string $code, SchoolContext $schoolContext): View
+    public function show(Request $request, string $code, SchoolContext $schoolContext, ReportVerificationService $service): View
     {
         abort_unless($request->user()?->can('report_verifications.view'), 403);
         abort_unless($schoolContext->hasSchool(), 409, 'Pilih sekolah aktif terlebih dahulu.');
 
         $verification = $this->findTenantDocument($code, $schoolContext);
+        $hasPublicCode = $verification->registry_status === null || $verification->external_number !== null;
 
         return view('reports.published-document-show', [
             'verification' => $verification,
-            'publicUrl' => route('reports.verify', ['code' => $verification->code]),
+            'publicUrl' => $service->publicUrl($verification),
+            'qrSvg' => $hasPublicCode ? $service->qrDataUri($verification, 'svg') : null,
+            'qrPng' => $hasPublicCode && extension_loaded('gd') ? $service->qrDataUri($verification, 'png') : null,
             'status' => $verification->publicStatus(),
+            'registryHistory' => $verification->registry_status
+                ? AssessmentAuditLog::query()->where('school_id', $verification->school_id)
+                    ->where('subject_type', ReportVerification::class)->where('subject_id', $verification->id)
+                    ->where('module', 'report_verification')->with('user')->latest()->orderByDesc('id')->get()
+                : collect(),
         ]);
     }
 
@@ -52,6 +63,25 @@ class PublishedDocumentController extends Controller
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store, max-age=0',
         ]);
+    }
+
+    public function attach(Request $request, string $code, SchoolContext $schoolContext, ReportVerificationService $service): RedirectResponse
+    {
+        abort_unless($request->user()?->can('report_verifications.view') && $request->user()?->can('report_verifications.manage'), 403);
+        abort_unless($schoolContext->hasSchool(), 409, 'Pilih sekolah aktif terlebih dahulu.');
+        $document = $this->findTenantDocument($code, $schoolContext);
+        $request->validate(['archive' => ['required', 'file', 'mimes:pdf', 'max:10240']]);
+        $file = $request->file('archive');
+
+        DB::transaction(function () use ($document, $file, $service): void {
+            $verification = ReportVerification::query()->where('school_id', $document->school_id)->lockForUpdate()->findOrFail($document->id);
+            abort_unless($verification->registry_status === 'issued' && ! $verification->isRevoked(), 409);
+            abort_if($verification->hasArchivedPdf(), 409, 'Dokumen sudah memiliki arsip.');
+
+            $service->archivePdf($verification, $file->get(), 'arsip-'.$verification->code.'.pdf', []);
+        });
+
+        return redirect()->route('reports.published-documents.show', ['code' => $code])->with('status', 'Arsip PDF berhasil dilampirkan.');
     }
 
     protected function findTenantDocument(string $code, SchoolContext $schoolContext): ReportVerification

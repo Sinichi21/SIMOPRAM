@@ -8,15 +8,16 @@
 
     <div>
         <h1 class="text-2xl font-semibold">Dokumen Terbit</h1>
-        <p class="mt-1 text-sm text-zinc-500">Registri dokumen resmi SIMPRAM: surat, rekap, LPJ, dan dokumen lain yang memiliki PDF arsip serta QR verifikasi.</p>
+        <p class="mt-1 text-sm text-zinc-500">Administrasi Persuratan SIMPRAM</p>
     </div>
 
-    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         @foreach ([
-            ['Total', $statistics['total']],
-            ['Valid', $statistics['valid']],
+            ['Total Dokumen', $statistics['total']],
+            ['Dokumen Terbit', $statistics['valid']],
+            ['Reservasi Nomor', $statistics['reserved']],
             ['Versi Lama', $statistics['superseded']],
-            ['Dicabut', $statistics['revoked']],
+            ['Dokumen Dicabut', $statistics['revoked']],
             ['Total Verifikasi', $statistics['verification_count']],
         ] as [$label, $value])
             <div class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
@@ -26,7 +27,88 @@
         @endforeach
     </div>
 
+    @can('report_verifications.manage')
+        <div class="flex flex-wrap gap-2">
+            <flux:button variant="primary" icon="plus" wire:click="openRegistry">Registrasi dokumen</flux:button>
+            <flux:button wire:click="openBulkRegistry">Terbitkan massal</flux:button>
+            <flux:button wire:click="$toggle('showBatches')">{{ $showBatches ? 'Tutup daftar batch' : 'Daftar batch' }}</flux:button>
+        </div>
+        <flux:modal wire:model.self="showRegistryForm" class="w-full md:max-w-2xl">
+            @if ($bulkStep >= 2)
+                @include('livewire.reports.published-documents.bulk-recipients')
+            @else
+            <form wire:submit="{{ $bulkStep === 1 ? 'nextBulkStep' : "registerExternal('issued')" }}" class="space-y-4">
+                <flux:heading size="lg">{{ $bulkStep === 1 ? 'Penerbitan Massal · Informasi Dokumen' : 'Registrasi Dokumen Eksternal' }}</flux:heading>
+                <div class="grid gap-4 sm:grid-cols-2">
+                <flux:input label="Judul atau perihal" wire:model="registry.title" />
+                <flux:input label="Tanggal dokumen" wire:model="registry.document_date" type="date" />
+                @if ($bulkStep === 0)
+                    <flux:input label="Ringkasan penerima atau tujuan surat (opsional jika sudah memilih penerima)" wire:model="registry.recipient" />
+                @endif
+                    <flux:select label="Jenis dokumen" wire:model="registry.type_id" placeholder="Pilih jenis">
+                        @foreach ($letterTypes as $type)
+                            <flux:select.option value="{{ $type->id }}">{{ $type->code }} · {{ $type->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:select label="Bidang penomoran" wire:model="registry.field_id" placeholder="Pilih bidang">
+                        @foreach ($letterFields as $field)
+                            <flux:select.option value="{{ $field->id }}">{{ $field->code }} · {{ $field->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:select label="Penerbit" wire:model.live="registry.administration_type">
+                        @foreach (\App\Enums\ScoutAdministrationType::options() as $value => $label)
+                            <flux:select.option value="{{ $value }}">{{ $label }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:select label="Klasifikasi keamanan" wire:model="registry.security_classification">
+                        @foreach (['Biasa', 'Terbatas', 'Rahasia'] as $classification)
+                            <flux:select.option value="{{ $classification }}">{{ $classification }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    @if ($bulkStep === 1)
+                        <flux:input label="Kategori penghargaan" wire:model="bulkCategory" />
+                        <flux:input label="Nama kegiatan (opsional)" wire:model="bulkEvent" />
+                        <flux:select label="Mode penerbitan" wire:model.live="bulkMode">
+                            <flux:select.option value="individual">Perorangan</flux:select.option>
+                            <flux:select.option value="collective">Kolektif</flux:select.option>
+                        </flux:select>
+                        @if ($bulkMode === 'collective')
+                            <flux:input label="Nama kelompok" wire:model="bulkGroupName" />
+                        @endif
+                    @endif
+                </div>
+                @if ($bulkStep === 0)
+                    @include('livewire.reports.published-documents.recipient-selector')
+                    <flux:error name="registry.recipient" />
+                @endif
+                @include('livewire.reports.published-documents.signatory-selector')
+                <flux:textarea label="Catatan internal (opsional)" wire:model="registry.notes" rows="2" />
+                <flux:error name="registry" />
+                <div class="flex flex-wrap justify-end gap-2">
+                    <flux:modal.close><flux:button type="button" variant="ghost">Batal</flux:button></flux:modal.close>
+                    @if ($bulkStep === 1)
+                        <flux:button type="submit" variant="primary">Pilih Penerima</flux:button>
+                    @else
+                        <flux:button type="button" wire:loading.attr="disabled" wire:click="registerExternal('draft')">Simpan Draft</flux:button>
+                        <flux:button type="button" wire:loading.attr="disabled" wire:click="registerExternal('reserved')">Reservasi Nomor</flux:button>
+                        <flux:button type="submit" variant="primary">Terbitkan Dokumen</flux:button>
+                    @endif
+                </div>
+            </form>
+            @endif
+        </flux:modal>
+        @if ($batches)
+            @include('livewire.reports.published-documents.batches')
+        @endif
+    @endcan
+
     <section class="rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        @if ($batchFilter)
+            <div class="flex items-center justify-between border-b border-zinc-200 px-4 py-2 text-sm dark:border-zinc-800">
+                <span>Menampilkan dokumen batch terpilih</span>
+                <flux:button size="sm" wire:click="resetFilters">Tampilkan semua dokumen</flux:button>
+            </div>
+        @endif
         <div class="grid gap-3 border-b border-zinc-200 p-4 md:grid-cols-5 dark:border-zinc-800">
             <input wire:model.live.debounce.300ms="search" placeholder="Nomor, judul, kode, hash..." class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
             <select wire:model.live="documentType" class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
@@ -41,6 +123,9 @@
                 <option value="pending">Menunggu persetujuan</option>
                 <option value="superseded">Versi Lama</option>
                 <option value="revoked">Dicabut</option>
+                <option value="reserved">Reservasi</option>
+                <option value="draft">Draft</option>
+                <option value="cancelled">Dibatalkan</option>
             </select>
             <input type="date" wire:model.live="dateFrom" class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
             <input type="date" wire:model.live="dateTo" class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
@@ -55,6 +140,7 @@
                         <th class="px-4 py-3">Diterbitkan</th>
                         <th class="px-4 py-3">Verifikasi</th>
                         <th class="px-4 py-3">Status</th>
+                        <th class="px-4 py-3">Arsip</th>
                         <th class="px-4 py-3 text-right">Aksi</th>
                     </tr>
                 </thead>
@@ -64,10 +150,13 @@
                             $closure = $document->closure;
                             $publicStatus = $document->publicStatus();
                         @endphp
-                        <tr>
+                        <tr wire:key="published-document-{{ $document->id }}">
                             <td class="px-4 py-4 align-top">
                                 <div class="font-medium">{{ $document->documentTypeLabel() }} <span class="text-xs text-zinc-500">· Rev. {{ $document->revision ?? 1 }}</span></div>
                                 <div class="mt-1 max-w-sm text-xs text-zinc-500">{{ $document->publicTitle() }}</div>
+                                @if ($document->registry_status)
+                                    <div class="mt-1 text-xs text-zinc-500">{{ $document->document_batch_id ? 'Registrasi Eksternal · Penerbitan Massal' : 'Registrasi Eksternal' }}</div>
+                                @endif
                             </td>
                             <td class="px-4 py-4 align-top">
                                 @if ($document->document_number)
@@ -94,12 +183,17 @@
                                     <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">Menunggu persetujuan</span>
                                 @elseif ($publicStatus === 'superseded')
                                     <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">Versi Lama</span>
+                                @elseif (in_array($publicStatus, ['draft', 'reserved', 'cancelled'], true))
+                                    <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">{{ match ($publicStatus) { 'reserved' => 'Reservasi', 'cancelled' => 'Dibatalkan', default => 'Draft' } }}</span>
                                 @else
                                     <span class="rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-700 dark:bg-red-950 dark:text-red-300">Dicabut</span>
                                     @if ($document->revocation_reason)
                                         <div class="mt-2 max-w-xs text-xs text-zinc-500">{{ $document->revocation_reason }}</div>
                                     @endif
                                 @endif
+                            </td>
+                            <td class="px-4 py-4 align-top text-xs text-zinc-500">
+                                {{ $document->hasArchivedPdf() ? 'Tersedia' : 'Belum ada' }}
                             </td>
                             <td class="px-4 py-4 text-right align-top">
                                 <div class="flex flex-wrap justify-end gap-2">
@@ -114,9 +208,24 @@
                                             <a href="{{ route('reports.published-documents.download', ['code' => $document->code]) }}" class="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white dark:bg-white dark:text-zinc-900" target="_blank" rel="noopener noreferrer">Lihat PDF</a>
                                         @endcan
                                     @endif
-                                    <a href="{{ route('reports.verify', ['code' => $document->code]) }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium dark:border-zinc-700">Verifikasi</a>
+                                    @if ($document->registry_status === null || $document->external_number !== null)
+                                        <a href="{{ route('reports.verify', ['code' => $document->code]) }}" target="_blank" rel="noopener noreferrer" class="rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium dark:border-zinc-700">Verifikasi</a>
+                                    @endif
                                     @can('report_verifications.manage')
-                                        @if (! $document->isRevoked())
+                                        @if (in_array($publicStatus, ['draft', 'reserved'], true) && ! $document->document_batch_id)
+                                            @if ($publicStatus === 'draft')
+                                                <flux:button size="sm" wire:click="transitionExternal({{ $document->id }}, 'reserved')">Reservasi</flux:button>
+                                            @endif
+                                            <flux:button size="sm" variant="primary" wire:click="transitionExternal({{ $document->id }}, 'issued')" wire:confirm="Terbitkan dokumen ini?">Terbitkan</flux:button>
+                                            <details class="text-left">
+                                                <summary class="cursor-pointer rounded-lg border border-zinc-300 px-3 py-1.5 text-xs dark:border-zinc-700">Batalkan</summary>
+                                                <div class="mt-2 w-56 space-y-2">
+                                                    <flux:textarea label="Alasan pembatalan" wire:model="registryCancellationReason" rows="2" />
+                                                    <flux:error name="registryCancellationReason" />
+                                                    <flux:button size="sm" variant="danger" wire:click="transitionExternal({{ $document->id }}, 'cancelled')">Konfirmasi pembatalan</flux:button>
+                                                </div>
+                                            </details>
+                                        @elseif (! in_array($publicStatus, ['draft', 'reserved', 'revoked', 'cancelled'], true))
                                             <button type="button" wire:click="startRevoke({{ $document->id }})" class="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 dark:border-red-800 dark:text-red-300">Cabut</button>
                                         @endif
                                     @endcan
@@ -125,7 +234,7 @@
                         </tr>
                         @if ($revokeId === $document->id)
                             <tr>
-                                <td colspan="6" class="bg-red-50/70 px-4 py-4 dark:bg-red-950/20">
+                                <td colspan="7" class="bg-red-50/70 px-4 py-4 dark:bg-red-950/20">
                                     <div class="max-w-3xl space-y-3">
                                         <div class="font-medium text-red-800 dark:text-red-300">Cabut Dokumen</div>
                                         <p class="text-xs text-red-700 dark:text-red-400">QR tidak dihapus. Saat dipindai, status dokumen akan menjadi Dicabut agar histori penerbitan tetap dapat diverifikasi.</p>
@@ -140,7 +249,7 @@
                             </tr>
                         @endif
                     @empty
-                        <tr><td colspan="6" class="px-4 py-12 text-center text-zinc-500">Belum ada dokumen terbit yang sesuai dengan filter.</td></tr>
+                        <tr><td colspan="7" class="px-4 py-12 text-center text-zinc-500">Belum ada dokumen terbit yang sesuai dengan filter.</td></tr>
                     @endforelse
                 </tbody>
             </table>

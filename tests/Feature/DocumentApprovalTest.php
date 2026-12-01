@@ -2,19 +2,114 @@
 
 use App\Livewire\Reports\PublishedDocuments\Index;
 use App\Models\Letter;
+use App\Models\LetterField;
+use App\Models\LetterType;
 use App\Models\ReportVerification;
 use App\Models\School;
 use App\Models\SchoolDocumentSetting;
 use App\Models\SchoolUserMembership;
 use App\Models\User;
+use App\Services\ExternalDocumentRegistry;
+use App\Services\LetterAdministrationBootstrapService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Database\Seeders\RolePermissionSeeder;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Livewire\Livewire;
 
 beforeEach(function () {
     $this->seed(RolePermissionSeeder::class);
+});
+
+test('external registration reserves and issues the same number without requiring an archive', function () {
+    Storage::fake('local');
+    $school = School::factory()->create();
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']))
+        ->withSession(['active_school_id' => $school->id]);
+    app(SchoolContext::class)->set($school);
+    $component = Livewire::test(Index::class)->call('openRegistry');
+    $type = LetterType::query()->where('code', '03')->sole();
+    $field = LetterField::query()->where('code', 'C')->sole();
+
+    $component->set('registry.title', 'Piagam Pesta Siaga')
+        ->set('registry.type_id', $type->id)
+        ->set('registry.field_id', $field->id)
+        ->set('registry.recipient', 'Barung Merah')
+        ->call('registerExternal', 'reserved')
+        ->assertHasNoErrors();
+    $document = ReportVerification::query()->sole();
+    $number = $document->document_number;
+    expect($number)->not->toBeEmpty();
+    expect($document->issued_at)->toBeNull();
+    expect($document->file_sha256)->toBeNull();
+    $this->get(route('reports.verify', $document->code))
+        ->assertSee('Nomor Direservasi — Belum Terbit')
+        ->assertDontSee('Barung Merah');
+
+    Livewire::test(Index::class)->call('transitionExternal', $document->id, 'issued')->assertHasNoErrors();
+    $document->refresh();
+    expect($document->document_number)->toBe($number);
+    expect($document->issued_at)->not->toBeNull();
+    $this->get(route('reports.verify', $document->code))->assertSee('Dokumen Telah Terbit');
+
+    $archive = "%PDF-1.4\n%%EOF";
+    $this->post(route('reports.published-documents.attach', $document->code), [
+        'archive' => UploadedFile::fake()->createWithContent('document.pdf', $archive),
+    ])->assertRedirect(route('reports.published-documents.show', $document->code));
+
+    expect($document->fresh())->toMatchArray([
+        'code' => $document->code,
+        'document_number' => $number,
+        'file_sha256' => hash('sha256', $archive),
+    ]);
+    $this->get(route('reports.published-documents.show', $document->code))
+        ->assertSee('Nomor direservasi')
+        ->assertSee('Dokumen diterbitkan')
+        ->assertSee('Arsip PDF dilampirkan');
+    $this->post(route('reports.published-documents.attach', $document->code), [
+        'archive' => UploadedFile::fake()->createWithContent('replacement.pdf', $archive),
+    ])->assertConflict();
+});
+
+test('cancelled external reservations retain their allocated numbers and drafts stay private', function () {
+    $school = School::factory()->create();
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']))
+        ->withSession(['active_school_id' => $school->id]);
+    app(SchoolContext::class)->set($school);
+    app(LetterAdministrationBootstrapService::class)->ensureForSchool($school->id);
+    $registry = app(ExternalDocumentRegistry::class);
+    $registration = [
+        'title' => 'Piagam Panitia',
+        'type_id' => LetterType::query()->where('code', '03')->sole()->id,
+        'field_id' => LetterField::query()->where('code', 'C')->sole()->id,
+        'administration_type' => 'mabigus',
+        'document_date' => '2026-12-01',
+        'recipient' => 'Panitia',
+        'security_classification' => 'Biasa',
+    ];
+    $draft = $registry->register($registration, 'draft', str_repeat('d', 48));
+    expect($draft->document_number)->toBeNull();
+    $this->get(route('reports.verify', $draft->code))->assertNotFound();
+
+    $reserved = $registry->transition($draft->id, 'reserved');
+    Livewire::test(Index::class)->call('transitionExternal', $reserved->id, 'cancelled')
+        ->assertHasErrors('registryCancellationReason');
+    $cancelled = $registry->transition($reserved->id, 'cancelled', 'Kegiatan dibatalkan.');
+    $next = $registry->register($registration, 'issued', str_repeat('e', 48));
+
+    $this->get(route('reports.verify', $cancelled->code))->assertSee('Registrasi Dibatalkan');
+    expect($cancelled->document_number)->toBe($reserved->document_number);
+    expect($next->document_number)->not->toBe($reserved->document_number);
+});
+
+test('external registry actions require management permission', function () {
+    $school = School::factory()->create();
+    $principal = principalForDocuments($school);
+    $this->actingAs($principal)->withSession(['active_school_id' => $school->id]);
+
+    Livewire::test(Index::class)->assertDontSee('Registrasi dokumen')
+        ->call('registerExternal', 'issued')->assertForbidden();
 });
 
 function principalForDocuments(School $school): User
@@ -42,6 +137,55 @@ function documentForPrincipal(User $principal, School $school, string $type = 'l
 
     return $service->archivePdf($document, '%PDF-dokumen-untuk-disetujui', 'dokumen.pdf');
 }
+
+test('published documents retain verification totals and show replaced documents under the old version filter', function () {
+    Storage::fake('local');
+    $school = School::factory()->create();
+    $principal = principalForDocuments($school);
+    SchoolDocumentSetting::query()->create(['school_id' => $school->id, 'principal_signatory_user_id' => $principal->id]);
+    $this->actingAs($principal)->withSession(['active_school_id' => $school->id]);
+    $oldDocument = documentForPrincipal($principal, $school);
+    $replacement = documentForPrincipal($principal, $school, 'grades');
+    $oldDocument->update(['superseded_by_id' => $replacement->id, 'verification_count' => 7]);
+    $replacement->update(['verification_count' => 3]);
+
+    Livewire::test(Index::class)
+        ->assertSee('Total Verifikasi')
+        ->assertSee('Versi Lama')
+        ->assertSee('Arsip')
+        ->assertSee('Tersedia')
+        ->assertSee($oldDocument->code)
+        ->assertSee($replacement->code);
+
+    $component = Livewire::test(Index::class)->set('status', 'superseded');
+    $component->assertSee($oldDocument->code)->assertDontSee($replacement->code);
+    expect($component->viewData('statistics'))->toMatchArray([
+        'superseded' => 1,
+        'verification_count' => 10,
+    ]);
+});
+
+test('published document detail offers verification QR downloads without a PDF archive', function () {
+    $school = School::factory()->create();
+    $principal = principalForDocuments($school);
+    $document = app(ReportVerificationService::class)->issueReportDocument($school->id, 'grades', str_repeat('b', 64));
+    $document->forceFill(['required_signatory_ids' => [$principal->id]])->save();
+
+    $response = $this->actingAs($principal)
+        ->withSession(['active_school_id' => $school->id])
+        ->get(route('reports.published-documents.show', $document->code));
+
+    $response->assertSee('QR Verifikasi Dokumen')
+        ->assertSee('Unduh QR SVG')
+        ->assertSee('data:image/svg+xml;base64,', false)
+        ->assertSee(route('reports.verify', $document->code))
+        ->assertSee('Belum ada lampiran arsip')
+        ->assertDontSee('Unduh PDF');
+
+    if (extension_loaded('gd')) {
+        $response->assertSee('Unduh QR PNG')->assertSee('data:image/png;base64,', false);
+    }
+});
 
 test('named principal reviews and approves an archived document before public verification becomes valid', function (string $type) {
     Storage::fake('local');

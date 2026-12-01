@@ -111,7 +111,7 @@
     {{-- NAVIGASI HALAMAN --}}
     {{-- ========================================= --}}
 
-    @if ($school || request()->routeIs('home', 'public.*'))
+    @if ($school || request()->routeIs('home', 'public.*', 'blog.*'))
 
         <nav
             aria-label="Navigasi halaman"
@@ -119,6 +119,9 @@
                    px-5 pb-3 text-sm font-semibold text-zinc-600
                    lg:px-8 dark:text-zinc-300"
         >
+            @if (app(\App\Services\BlogService::class)->settings($school?->id)->enabled)
+                <a class="hover:text-emerald-700 dark:hover:text-emerald-400" href="{{ $school ? route('blog.school.index', $school->slug) : route('blog.index') }}">Blog</a>
+            @endif
 
             @if ($school)
 

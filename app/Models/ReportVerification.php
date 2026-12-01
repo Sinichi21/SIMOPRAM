@@ -108,6 +108,10 @@ class ReportVerification extends Model
             return 'revoked';
         }
 
+        if (in_array($this->registry_status, ['draft', 'reserved', 'cancelled'], true)) {
+            return $this->registry_status;
+        }
+
         if ($this->superseded_by_id !== null || ($this->closure && $this->closure->isReopened())) {
             return 'superseded';
         }
@@ -132,6 +136,7 @@ class ReportVerification extends Model
     public function documentTypeLabel(): string
     {
         return match ($this->document_type) {
+            'external' => data_get($this->metadata, 'type_name', 'Registrasi Eksternal'),
             'grades' => 'Rekap Nilai',
             'attendance' => 'Rekap Absensi',
             'lpj' => 'LPJ Kegiatan',

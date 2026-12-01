@@ -16,7 +16,13 @@
 <div class="page"><main class="card">
     <header class="header"><div class="eyebrow">SIMPRAM</div><h1>Verifikasi Dokumen</h1><p class="subtitle">Memeriksa identitas penerbitan dan integritas dokumen resmi SIMPRAM tanpa menampilkan isi privat dokumen.</p></header>
     <section class="content">
-        @if ($status === 'valid')
+        @if ($status === 'reserved')
+            <div class="status superseded"><strong>Nomor Direservasi — Belum Terbit</strong>Nomor ini telah dialokasikan untuk dokumen yang sedang disiapkan.</div>
+        @elseif ($status === 'cancelled')
+            <div class="status revoked"><strong>Registrasi Dibatalkan</strong>Nomor yang pernah dialokasikan tetap tercatat.</div>
+        @elseif ($status === 'valid' && $verification->registry_status === 'issued')
+            <div class="status valid"><strong>Dokumen Telah Terbit</strong>Nomor dan informasi penerbitan dokumen ini tercatat dalam SIMPRAM. Verifikasi ini mencakup informasi registrasi.</div>
+        @elseif ($status === 'valid')
             <div class="status valid"><strong>Dokumen Valid</strong>Kode verifikasi terdaftar dan dokumen masih berstatus resmi.</div>
         @elseif ($status === 'pending')
             <div class="status superseded"><strong>Menunggu Persetujuan Penandatangan</strong>Dokumen belum disetujui oleh seluruh Kepala Sekolah yang tercantum sebagai penandatangan.</div>
@@ -31,6 +37,9 @@
             <div class="item"><div class="label">Jenis Dokumen</div><div class="value">{{ $verification->documentTypeLabel() }}</div></div>
             <div class="item"><div class="label">Judul</div><div class="value">{{ $verification->publicTitle() }}</div></div>
             <div class="item"><div class="label">Nomor Dokumen</div><div class="value">{{ $verification->document_number ?: '-' }}</div></div>
+            @if ($verification->registry_status)
+                <div class="item"><div class="label">Tanggal Dokumen</div><div class="value">{{ data_get($verification->metadata, 'document_date') }}</div></div>
+            @endif
             @if ($closure)
                 <div class="item"><div class="label">Tahun Ajaran</div><div class="value">{{ $closure->academicYear?->name ?? '-' }}</div></div>
                 <div class="item"><div class="label">Semester</div><div class="value">{{ $closure->semester?->name ?? '-' }}</div></div>
