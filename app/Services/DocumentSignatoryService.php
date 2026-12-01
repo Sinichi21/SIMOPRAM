@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Coach;
 use App\Models\DocumentSignatoryProfile;
 use App\Models\SchoolDocumentSetting;
+use App\Models\ScoutAdministrationProfile;
 use App\Models\User;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
@@ -12,6 +13,93 @@ use Illuminate\Validation\ValidationException;
 class DocumentSignatoryService
 {
     public const SLOTS = ['principal' => 'principalSignatoryUserId', 'responsible' => 'responsibleSignatoryUserId', 'coordinator' => 'coordinatorSignatoryUserId', 'default_letter' => 'defaultLetterSignatoryUserId'];
+
+    public function registryConfigured(int $schoolId, string $issuer): array
+    {
+        $setting = SchoolDocumentSetting::query()->where('school_id', $schoolId)->first();
+        $options = [];
+        $profile = ScoutAdministrationProfile::query()->where('school_id', $schoolId)->where('type', $issuer)->where('is_active', true)->first();
+        if ($profile?->default_signatory_user_id) {
+            try {
+                $options['issuer'] = $this->resolve($profile->default_signatory_user_id, $schoolId);
+            } catch (ValidationException) {
+                // Stale settings are excluded until corrected by the school.
+            }
+        }
+        foreach (array_keys(self::SLOTS) as $slot) {
+            try {
+                $resolved = $this->configured($setting, $slot, $schoolId);
+                if (filled($resolved['name'] ?? null)) {
+                    $options[$slot] = $resolved;
+                }
+            } catch (ValidationException) {
+                continue;
+            }
+        }
+
+        return $options;
+    }
+
+    public function registryMembers(int $schoolId): Collection
+    {
+        return $this->usersForSchool($schoolId)
+            ->whereIn('system_role', ['coach', 'school_admin', 'principal', 'scout_admin', 'super_admin'])
+            ->map(fn (User $user): array => [
+                'key' => 'user:'.$user->id, 'identity' => $user->person_id ? 'person:'.$user->person_id : 'user:'.$user->id, 'name' => $user->name, 'person_id' => $user->person_id,
+            ])->concat($this->coachesForSchool($schoolId)->map(fn (Coach $coach): array => [
+                'key' => 'coach:'.$coach->id, 'identity' => $coach->person_id ? 'person:'.$coach->person_id : 'coach:'.$coach->id, 'name' => $coach->name, 'person_id' => $coach->person_id,
+            ]))->unique('identity')->sortBy('name')->values();
+    }
+
+    public function registrySnapshots(array $rows, int $schoolId, string $issuer): array
+    {
+        $configured = null;
+        $members = null;
+        $snapshots = [];
+        foreach ($rows as $index => $row) {
+            $source = $row['source'];
+            $member = null;
+            $reference = $row['reference'] ?? '';
+            $name = trim((string) ($row['name'] ?? ''));
+            $position = trim((string) ($row['position'] ?? ''));
+            if ($source === 'manual' && $name === '' && $position === '' && count($rows) === 1 && blank($row['institution'] ?? null)) {
+                continue;
+            }
+            if ($source === 'configured') {
+                $configured ??= $this->registryConfigured($schoolId, $issuer);
+                $identity = $configured[$reference] ?? null;
+            } elseif ($source === 'member') {
+                $members ??= $this->registryMembers($schoolId)->keyBy('key');
+                $member = $members->get($reference);
+                $identity = $member
+                    ? (str_starts_with($reference, 'user:') ? $this->resolve((int) substr($reference, 5), $schoolId) : $this->resolveCoach((int) substr($reference, 6), $schoolId))
+                    : null;
+            } else {
+                $identity = ['name' => $name, 'position' => $position];
+            }
+
+            if (blank($identity['name'] ?? null)) {
+                $field = $source === 'manual' ? 'name' : 'reference';
+                throw ValidationException::withMessages(["signatories.$index.$field" => 'Pilih penandatangan yang tersedia di sekolah aktif atau isi nama lengkap.']);
+            }
+            $position = $position ?: trim((string) ($identity['position'] ?? ''));
+            if ($position === '') {
+                throw ValidationException::withMessages(["signatories.$index.position" => 'Isi jabatan penandatangan pada dokumen.']);
+            }
+            $snapshots[] = [
+                'source' => $source,
+                'reference' => $source === 'manual' ? null : $reference,
+                'person_id' => $member['person_id'] ?? null,
+                'user_id' => $identity['user_id'] ?? null,
+                'name' => $identity['name'],
+                'position' => $position,
+                'institution' => trim((string) ($row['institution'] ?? '')),
+                'order' => count($snapshots) + 1,
+            ];
+        }
+
+        return $snapshots;
+    }
 
     public function configured(?SchoolDocumentSetting $setting, string $slot, int $schoolId): ?array
     {

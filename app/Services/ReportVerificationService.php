@@ -842,14 +842,14 @@ class ReportVerificationService
     }
 
     public function qrDataUri(
-        ReportVerification $verification
+        ReportVerification $verification,
+        ?string $format = null
     ): string {
-        $writer =
-            extension_loaded(
-                'gd'
-            )
-                ? new PngWriter
-                : new SvgWriter;
+        $writer = match ($format) {
+            'png' => new PngWriter,
+            'svg' => new SvgWriter,
+            default => extension_loaded('gd') ? new PngWriter : new SvgWriter,
+        };
 
         $builder = Builder::create()
             ->writer($writer)
@@ -906,6 +906,7 @@ class ReportVerificationService
                     'code',
                     $code
                 )
+                ->where(fn ($query) => $query->whereNull('registry_status')->orWhereNotNull('external_number'))
                 ->firstOrFail();
 
         $verification->increment(

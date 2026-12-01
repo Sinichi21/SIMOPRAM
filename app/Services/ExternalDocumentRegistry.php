@@ -1,0 +1,146 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Letter;
+use App\Models\LetterField;
+use App\Models\LetterType;
+use App\Models\ReportVerification;
+use App\Models\School;
+use App\Support\SchoolContext;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class ExternalDocumentRegistry
+{
+    public function __construct(
+        private LetterNumberService $numbers,
+        private ReportVerificationService $verification,
+        private AssessmentAuditService $audit,
+    ) {}
+
+    /** @param array{title:string, type_id:int, field_id:int, administration_type:string, document_date:string, recipient:string, security_classification:string, signatory?:?string, signatory_position?:?string, notes?:?string} $data */
+    public function register(array $data, string $status, string $token, ?int $batchId = null): ReportVerification
+    {
+        $schoolId = $this->schoolId();
+        abort_unless(in_array($status, ['draft', 'reserved', 'issued'], true), 422);
+
+        return DB::transaction(function () use ($schoolId, $data, $status, $token, $batchId): ReportVerification {
+            School::query()->lockForUpdate()->findOrFail($schoolId);
+            $existing = ReportVerification::query()->where('school_id', $schoolId)->whereNotNull('registry_status')->where('code', $token)->first();
+            if ($existing) {
+                return $existing;
+            }
+
+            $type = LetterType::query()->where('school_id', $schoolId)->where('is_active', true)->findOrFail($data['type_id']);
+            $field = LetterField::query()->where('school_id', $schoolId)->where('is_active', true)->findOrFail($data['field_id']);
+
+            $document = new ReportVerification;
+            $document->forceFill([
+                'school_id' => $schoolId,
+                'document_batch_id' => $batchId,
+                'code' => $token,
+                'document_type' => 'external',
+                'title' => $data['title'],
+                'metadata' => [
+                    ...$data,
+                    'type_name' => $type->name,
+                    'field_name' => $field->name,
+                ],
+            ]);
+
+            $this->saveStatus($document, $status, $type, $field);
+            $links = [];
+            foreach ($data['recipients'] ?? [] as $recipient) {
+                if (($recipient['type'] ?? null) === 'registered' && isset($recipient['identity_type'], $recipient['identity_id'])) {
+                    $links[] = [
+                        'report_verification_id' => $document->id,
+                        'identity_type' => $recipient['identity_type'],
+                        'identity_id' => $recipient['identity_id'],
+                    ];
+                }
+            }
+            if ($links !== []) {
+                DB::table('document_recipient_links')->insert($links);
+            }
+
+            return $document;
+        }, 3);
+    }
+
+    public function transition(int $documentId, string $status, ?string $reason = null, ?int $batchId = null): ReportVerification
+    {
+        $schoolId = $this->schoolId();
+
+        return DB::transaction(function () use ($schoolId, $documentId, $status, $reason, $batchId): ReportVerification {
+            School::query()->lockForUpdate()->findOrFail($schoolId);
+            $document = ReportVerification::query()->where('school_id', $schoolId)
+                ->whereNotNull('registry_status')->lockForUpdate()->findOrFail($documentId);
+            abort_unless($document->document_batch_id === $batchId, 409, 'Kelola dokumen ini melalui batch penerbitan.');
+            $allowed = match ($document->registry_status) {
+                'draft' => ['reserved', 'issued', 'cancelled'],
+                'reserved' => ['issued', 'cancelled'],
+                default => [],
+            };
+            abort_unless(in_array($status, $allowed, true), 409, 'Status dokumen sudah berubah.');
+
+            if ($status === 'cancelled') {
+                if (mb_strlen(trim((string) $reason)) < 5 || mb_strlen((string) $reason) > 2000) {
+                    throw ValidationException::withMessages(['registryCancellationReason' => 'Alasan pembatalan harus berisi 5–2000 karakter.']);
+                }
+
+                $document->forceFill(['revocation_reason' => trim((string) $reason)]);
+            }
+
+            return $this->saveStatus($document, $status);
+        }, 3);
+    }
+
+    private function saveStatus(ReportVerification $document, string $status, ?LetterType $type = null, ?LetterField $field = null): ReportVerification
+    {
+        $previousStatus = $document->registry_status;
+        if (in_array($status, ['reserved', 'issued'], true) && $document->external_number === null) {
+            $metadata = $document->metadata;
+            $type ??= LetterType::query()->where('school_id', $document->school_id)->where('is_active', true)->findOrFail($metadata['type_id']);
+            $field ??= LetterField::query()->where('school_id', $document->school_id)->where('is_active', true)->findOrFail($metadata['field_id']);
+            $number = $this->numbers->nextOutgoing($document->school_id, Carbon::parse($metadata['document_date']), $type, $field, $metadata['administration_type']);
+
+            if (ReportVerification::query()->where('school_id', $document->school_id)->where('document_number', $number)->exists()
+                || Letter::query()->where('school_id', $document->school_id)->where('direction', 'outgoing')->where('letter_number', $number)->exists()) {
+                throw ValidationException::withMessages(['registry' => 'Nomor sudah digunakan. Periksa pengaturan penomoran persuratan.']);
+            }
+
+            $document->forceFill(['external_number' => $number, 'document_number' => $number]);
+        }
+
+        if ($status === 'issued') {
+            $document->forceFill([
+                'issued_at' => now(),
+                'issued_by' => auth()->id(),
+                'snapshot_checksum' => $this->verification->contentChecksum([$document->document_number, $document->title, $document->metadata]),
+            ]);
+        }
+
+        $document->forceFill(['registry_status' => $status])->save();
+        $this->audit->record(
+            action: 'document.external.'.$status,
+            subject: $document,
+            oldValues: ['status' => $previousStatus],
+            newValues: ['status' => $status, 'number' => $document->document_number],
+            metadata: $status === 'cancelled' ? ['reason' => $document->revocation_reason] : null,
+            module: 'report_verification',
+        );
+
+        return $document;
+    }
+
+    private function schoolId(): int
+    {
+        abort_unless(auth()->user()?->can('report_verifications.view') && auth()->user()?->can('report_verifications.manage'), 403);
+        $schoolId = app(SchoolContext::class)->id();
+        abort_unless($schoolId, 409, 'Pilih sekolah aktif terlebih dahulu.');
+
+        return $schoolId;
+    }
+}

@@ -904,6 +904,11 @@ Route::middleware([
                 'reports.published-documents.show'
             );
 
+        Route::post('/persuratan/dokumen-terbit/{code}/arsip', [PublishedDocumentController::class, 'attach'])
+            ->where('code', '[a-f0-9]{48}')
+            ->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.attach');
+
         Route::get(
             '/persuratan/dokumen-terbit/{code}/download',
             [
