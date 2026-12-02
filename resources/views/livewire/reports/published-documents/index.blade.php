@@ -45,9 +45,27 @@
                 @if ($bulkStep === 0)
                     <flux:input label="Ringkasan penerima atau tujuan surat (opsional jika sudah memilih penerima)" wire:model="registry.recipient" />
                 @endif
-                    <flux:select label="Jenis dokumen" wire:model="registry.type_id" placeholder="Pilih jenis">
-                        @foreach ($letterTypes as $type)
-                            <flux:select.option value="{{ $type->id }}">{{ $type->code }} · {{ $type->name }}</flux:select.option>
+                    <div class="space-y-1" x-data x-on:select-search-create="$wire.addDocumentType($event.detail)">
+                        <flux:select label="Jenis dokumen" wire:model="registry.type_id" placeholder="Cari atau pilih jenis dokumen" :data-select-search-create="auth()->user()->can('document_types.create') ? 'true' : null">
+                            @foreach ($letterTypes as $type)
+                                <flux:select.option value="{{ $type->id }}" data-select-search-name="{{ $type->name }}">{{ $type->code }} · {{ $type->name }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+                        <flux:error name="newDocumentType" />
+                        @can('document_types.view')
+                            <a class="text-xs font-medium text-emerald-800 hover:underline dark:text-emerald-300" href="{{ route('letters.document-types') }}">Master jenis dokumen</a>
+                        @endcan
+                    </div>
+                    <flux:select label="Semester kegiatan" wire:model.live="registrySemester">
+                        <flux:select.option value="active">Semester aktif</flux:select.option>
+                        @foreach ($registrySemesters as $semester)
+                            <flux:select.option value="{{ $semester->id }}">{{ $semester->name }} · {{ $semester->academicYear?->name }}</flux:select.option>
+                        @endforeach
+                    </flux:select>
+                    <flux:select wire:key="registry-activity-{{ $registrySemester }}" label="Kegiatan (opsional)" wire:model="registry.activity_id" :description="$registryActivities->isEmpty() ? 'Belum ada kegiatan pada semester ini.' : null">
+                        <flux:select.option value="">Tanpa kegiatan</flux:select.option>
+                        @foreach ($registryActivities as $activityId => $activityTitle)
+                            <flux:select.option value="{{ $activityId }}">{{ $activityTitle }}</flux:select.option>
                         @endforeach
                     </flux:select>
                     <flux:select label="Bidang penomoran" wire:model="registry.field_id" placeholder="Pilih bidang">
@@ -66,8 +84,6 @@
                         @endforeach
                     </flux:select>
                     @if ($bulkStep === 1)
-                        <flux:input label="Kategori penghargaan" wire:model="bulkCategory" />
-                        <flux:input label="Nama kegiatan (opsional)" wire:model="bulkEvent" />
                         <flux:select label="Mode penerbitan" wire:model.live="bulkMode">
                             <flux:select.option value="individual">Perorangan</flux:select.option>
                             <flux:select.option value="collective">Kolektif</flux:select.option>
@@ -110,11 +126,11 @@
             </div>
         @endif
         <div class="grid gap-3 border-b border-zinc-200 p-4 md:grid-cols-5 dark:border-zinc-800">
-            <input wire:model.live.debounce.300ms="search" placeholder="Nomor, judul, kode, hash..." class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
+            <input wire:model.live.debounce.300ms="search" placeholder="Nomor, judul, jenis, kegiatan, kode, hash..." class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
             <select wire:model.live="documentType" class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
                 <option value="">Semua jenis</option>
-                @foreach ($documentTypes as $type)
-                    <option value="{{ $type }}">{{ match ($type) { 'letter' => 'Surat Keluar', 'inventory_handover' => 'BA Serah Terima Inventaris', 'inventory_return' => 'BA Pengembalian Inventaris', 'grades' => 'Rekap Nilai', 'attendance' => 'Rekap Absensi', 'lpj' => 'LPJ Kegiatan', default => str($type)->replace('_', ' ')->title() } }}</option>
+                @foreach ($documentTypes as $type => $label)
+                    <option value="{{ $type }}">{{ $label }}</option>
                 @endforeach
             </select>
             <select wire:model.live="status" class="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950">
@@ -156,6 +172,9 @@
                                 <div class="mt-1 max-w-sm text-xs text-zinc-500">{{ $document->publicTitle() }}</div>
                                 @if ($document->registry_status)
                                     <div class="mt-1 text-xs text-zinc-500">{{ $document->document_batch_id ? 'Registrasi Eksternal · Penerbitan Massal' : 'Registrasi Eksternal' }}</div>
+                                    @if (filled(data_get($document->metadata, 'event_name')))
+                                        <div class="mt-1 text-xs text-zinc-500">{{ data_get($document->metadata, 'event_name') }}</div>
+                                    @endif
                                 @endif
                             </td>
                             <td class="px-4 py-4 align-top">
@@ -183,6 +202,8 @@
                                     <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">Menunggu persetujuan</span>
                                 @elseif ($publicStatus === 'superseded')
                                     <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">Versi Lama</span>
+                                @elseif (in_array($publicStatus, ['limited', 'invalid'], true))
+                                    <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">{{ $publicStatus === 'limited' ? 'Berlaku terbatas' : 'Tidak berlaku' }}</span>
                                 @elseif (in_array($publicStatus, ['draft', 'reserved', 'cancelled'], true))
                                     <span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-300">{{ match ($publicStatus) { 'reserved' => 'Reservasi', 'cancelled' => 'Dibatalkan', default => 'Draft' } }}</span>
                                 @else

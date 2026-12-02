@@ -53,4 +53,9 @@ class GudepAchievement extends Model
     {
         return $this->belongsTo(Activity::class);
     }
+
+    public function document(): BelongsTo
+    {
+        return $this->belongsTo(ReportVerification::class, 'report_verification_id');
+    }
 }

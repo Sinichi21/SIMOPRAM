@@ -7,6 +7,7 @@ use App\Http\Controllers\ActivityLogExportController;
 use App\Http\Controllers\ActivityParticipantPortalController;
 use App\Http\Controllers\ActivityRegistrationController;
 use App\Http\Controllers\ComplaintController;
+use App\Http\Controllers\DocumentRecipientVerificationController;
 use App\Http\Controllers\GudepAchievementEvidenceController;
 use App\Http\Controllers\GudepCashEvidenceController;
 use App\Http\Controllers\GudepOfficerDocumentController;
@@ -39,7 +40,9 @@ use App\Livewire\Administration\GudepProgramPlanner;
 use App\Livewire\Auth\Register;
 use App\Livewire\Inventory\Index;
 use App\Livewire\Inventory\Loans;
+use App\Livewire\Notifications\Inbox;
 use App\Livewire\PeopleMerge\Index as PeopleMergeIndex;
+use App\Livewire\Reports\DocumentRevision;
 use App\Livewire\RoleManagement\Index as RoleManagementIndex;
 use App\Livewire\Settings\LandingContent;
 use App\Livewire\SystemRoleManagement\Index as SystemRoleManagementIndex;
@@ -102,6 +105,15 @@ Route::livewire('/admin/people/merge', PeopleMergeIndex::class)
     ->middleware('auth')
     ->name('admin.people.merge');
 Route::livewire('/register', Register::class)->middleware('guest')->name('register');
+Route::livewire('/notifikasi', Inbox::class)->middleware(['auth', 'school'])->name('notifications.index');
+Route::get('/verifikasi-penerima/{code}', [DocumentRecipientVerificationController::class, 'show'])
+    ->where('code', '[a-f0-9]{48}')->middleware('throttle:30,1,document-recipient-page')->name('reports.verify-recipient.show');
+Route::post('/verifikasi-penerima/{code}', [DocumentRecipientVerificationController::class, 'verify'])
+    ->where('code', '[a-f0-9]{48}')->middleware('throttle:10,1,document-recipient-verify')->name('reports.verify-recipient.verify');
+Route::get('/verifikasi-penerima', [DocumentRecipientVerificationController::class, 'manual'])
+    ->middleware('throttle:30,1,document-recipient-page')->name('reports.verify-recipient.manual');
+Route::post('/verifikasi-penerima', [DocumentRecipientVerificationController::class, 'verifyManual'])
+    ->middleware('throttle:10,1,document-recipient-verify')->name('reports.verify-recipient.manual-submit');
 Route::get('/pengaduan', [ComplaintController::class, 'publicForm'])->name('complaints.public');
 Route::post('/pengaduan', [ComplaintController::class, 'publicStore'])->middleware('throttle:5,1')->name('complaints.public.store');
 Route::post('/pengaduan/lacak', [ComplaintController::class, 'track'])->middleware('throttle:10,1')->name('complaints.track');
@@ -185,6 +197,9 @@ Route::middleware([
         );
 
     Route::view('/modul', 'modules.portal')->name('modules.portal');
+
+    Route::view('/persuratan/jenis-dokumen', 'letters.document-types')
+        ->middleware('can:document_types.view')->name('letters.document-types');
 
     Route::get('/modul/{module}', function (string $module) {
         $workspace = ModuleWorkspace::find($module);
@@ -908,6 +923,45 @@ Route::middleware([
             ->where('code', '[a-f0-9]{48}')
             ->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
             ->name('reports.published-documents.attach');
+        Route::post('/persuratan/dokumen-terbit/{code}/revisi', [PublishedDocumentController::class, 'proposeRevision'])
+            ->where('code', '[a-f0-9]{48}')
+            ->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])->name('reports.published-documents.revisions.store');
+        Route::livewire('/persuratan/dokumen-terbit/{code}/revisi', DocumentRevision::class)
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.revisions.edit');
+        Route::get('/persuratan/dokumen-terbit/{code}/data-pencetakan', [PublishedDocumentController::class, 'printData'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage', 'can:reports.export'])
+            ->name('reports.published-documents.print-data');
+        Route::post('/persuratan/dokumen-terbit/{code}/kode-penerima', [PublishedDocumentController::class, 'preparePrintCodes'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage', 'can:reports.export'])
+            ->name('reports.published-documents.print-codes.prepare');
+        Route::post('/persuratan/dokumen-terbit/{code}/ubah-kode-penerima', [PublishedDocumentController::class, 'changePrintCode'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage', 'can:reports.export'])
+            ->name('reports.published-documents.print-codes.change');
+        Route::post('/persuratan/dokumen-terbit/{code}/pencabutan', [PublishedDocumentController::class, 'revokeDocument'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.revoke');
+        Route::post('/persuratan/dokumen-terbit/{code}/distribusi', [PublishedDocumentController::class, 'markDistributed'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.distribute');
+        Route::get('/persuratan/dokumen-terbit/{code}/pilih/{entity}', [PublishedDocumentController::class, 'chooseEntity'])
+            ->where('code', '[a-f0-9]{48}')->whereIn('entity', ['penerima-batch', 'prestasi'])
+            ->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])->name('reports.published-documents.entity.choose');
+        Route::post('/persuratan/dokumen-terbit/{code}/keputusan-revisi', [PublishedDocumentController::class, 'decideRevision'])
+            ->where('code', '[a-f0-9]{48}')
+            ->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])->name('reports.published-documents.revisions.decide');
+        Route::post('/persuratan/dokumen-terbit/{code}/tautan-penerima', [DocumentRecipientVerificationController::class, 'issue'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage', 'throttle:30,1'])
+            ->name('reports.published-documents.recipient-links.issue');
+        Route::delete('/persuratan/dokumen-terbit/{code}/tautan-penerima', [DocumentRecipientVerificationController::class, 'revoke'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.recipient-links.revoke');
+        Route::post('/persuratan/dokumen-terbit/{code}/penerima-batch', [PublishedDocumentController::class, 'addBatchRecipient'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.batch-recipient.store');
+        Route::post('/persuratan/dokumen-terbit/{code}/prestasi', [PublishedDocumentController::class, 'linkAchievement'])
+            ->where('code', '[a-f0-9]{48}')->middleware(['can:report_verifications.view', 'can:report_verifications.manage'])
+            ->name('reports.published-documents.achievement.store');
 
         Route::get(
             '/persuratan/dokumen-terbit/{code}/download',

@@ -3,6 +3,7 @@
 @import './internal-ui.css';
 @import './searchable-select.css';
 @import './rich-text.css';
+@import './file-preview.css';
 
 @source '../views';
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';

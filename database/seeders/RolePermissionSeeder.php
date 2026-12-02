@@ -75,6 +75,9 @@ class RolePermissionSeeder extends Seeder
             'letters.attachments',
             'letters.templates',
             'letters.settings',
+            'document_types.view',
+            'document_types.create',
+            'document_types.update',
             'letters.dispositions',
 
             'announcements.view',

@@ -10,6 +10,7 @@ use App\Services\LetterTemplateHtmlSanitizer;
 use App\Services\LetterTemplateRenderer;
 use App\Support\SchoolContext;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Livewire\Component;
 
 class Templates extends Component
@@ -98,6 +99,7 @@ class Templates extends Component
 
     public function save(LetterTemplateHtmlSanitizer $sanitizer): void
     {
+        abort_unless(auth()->user()->can('letters.templates'), 403);
         abort_unless($this->creating || $this->editingId, 422);
 
         $data = $this->validate([
@@ -111,9 +113,14 @@ class Templates extends Component
         ]);
 
         $data['body_template'] = $sanitizer->sanitize($data['body_template']);
+        $template = $this->editingId ? LetterTemplate::query()->findOrFail($this->editingId) : null;
+        if (filled($data['letter_type_id'] ?? null) && (int) $data['letter_type_id'] !== $template?->letter_type_id
+            && ! LetterType::query()->where('is_active', true)->whereKey($data['letter_type_id'])->exists()) {
+            throw ValidationException::withMessages(['letter_type_id' => 'Jenis dokumen tidak aktif atau tidak tersedia untuk sekolah ini.']);
+        }
 
-        if ($this->editingId) {
-            LetterTemplate::query()->findOrFail($this->editingId)->update($data);
+        if ($template !== null) {
+            $template->update($data);
             $message = 'Template surat berhasil diperbarui.';
         } else {
             $schoolId = app(SchoolContext::class)->id();
@@ -160,7 +167,9 @@ class Templates extends Component
 
         return view('livewire.letters.templates', [
             'templates' => $templates,
-            'types' => LetterType::query()->orderBy('sort_order')->get(),
+            'types' => LetterType::query()->where(fn ($query) => $query->where('is_active', true)
+                ->when($this->editingId !== null, fn ($query) => $query->orWhere('id', $this->letter_type_id)))
+                ->orderBy('sort_order')->get(),
             'placeholders' => $placeholders,
             'systemPlaceholderCatalog' => $renderer->systemCatalog(),
             'contentPlaceholderCatalog' => $renderer->contentCatalog(),

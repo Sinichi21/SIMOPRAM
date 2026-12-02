@@ -1,0 +1,92 @@
+.file-preview {
+    padding: clamp(1rem, 4vw, 3rem);
+}
+
+.file-preview__card {
+    max-width: 64rem;
+    margin-inline: auto;
+}
+
+.file-preview__header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.file-preview__heading {
+    flex: 1 1 16rem;
+    min-width: 0;
+}
+
+.file-preview__format {
+    display: inline-block;
+    padding: .25rem .625rem;
+    font-size: .75rem;
+}
+
+.file-preview__name {
+    margin: .5rem 0 0;
+    font-size: clamp(1.125rem, 3vw, 1.5rem);
+    overflow-wrap: anywhere;
+}
+
+.file-preview__download:focus-visible,
+.file-preview__grid:focus-visible,
+.file-preview__text:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+
+.file-preview__grid {
+    max-height: 65vh;
+    overflow: auto;
+    margin-top: 1rem;
+    border: 1px solid var(--ui-field-border);
+    border-radius: .5rem;
+}
+
+.file-preview.app-content .file-preview__table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+}
+
+.file-preview.app-content .file-preview__table > tbody > tr > td {
+    min-width: 6rem;
+    max-width: 24rem;
+    padding: .5rem .75rem;
+    border: 1px solid var(--ui-field-border);
+    vertical-align: top;
+    white-space: pre-wrap;
+}
+
+.file-preview__table tr:nth-child(even) {
+    background: var(--ui-muted);
+}
+
+.file-preview__content {
+    margin-top: 1rem;
+    padding: clamp(1rem, 3vw, 1.5rem);
+    border: 1px solid var(--ui-border);
+    border-radius: .75rem;
+    background: var(--ui-surface);
+}
+
+.file-preview__note {
+    margin: 0;
+    color: var(--ui-secondary);
+}
+
+.file-preview__text {
+    max-height: 65vh;
+    overflow: auto;
+    margin: 1rem 0 0;
+    padding: 1rem;
+    border: 1px solid var(--ui-border);
+    border-radius: .5rem;
+    background: var(--ui-muted);
+    font: .875rem/1.6 ui-monospace, monospace;
+    white-space: pre;
+}

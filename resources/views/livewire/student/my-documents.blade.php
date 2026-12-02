@@ -90,7 +90,7 @@
 
         <section
             class="grid gap-3
-                   sm:grid-cols-3"
+                   grid-cols-3"
         >
 
             <div
@@ -246,9 +246,7 @@
 
                     <input
                         type="search"
-                        wire:model.live.debounce.400ms="
-                            search
-                        "
+                        wire:model.live.debounce.400ms="search"
                         placeholder="
                             Cari dokumen, nomor,
                             atau kode...
@@ -281,41 +279,8 @@
                         Semua Jenis
                     </option>
 
-                    @foreach (
-                        $documentTypes
-                        as $type
-                    )
-
-                        <option
-                            value="{{ $type }}"
-                        >
-                            {{
-                                match ($type) {
-                                    'grades' =>
-                                        'Rekap Nilai',
-
-                                    'attendance' =>
-                                        'Rekap Absensi',
-
-                                    'lpj' =>
-                                        'LPJ Kegiatan',
-
-                                    'letter' =>
-                                        'Surat',
-
-                                    'certificate' =>
-                                        'Sertifikat',
-
-                                    default =>
-                                        str($type)
-                                            ->replace(
-                                                '_',
-                                                ' '
-                                            )
-                                            ->title(),
-                                }
-                            }}
-                        </option>
+                    @foreach ($documentTypes as $type => $typeLabel)
+                        <option value="{{ $type }}">{{ $typeLabel }}</option>
 
                     @endforeach
 
@@ -331,9 +296,8 @@
         ================================================== --}}
 
         <section
-            class="grid gap-4
-                   md:grid-cols-2
-                   xl:grid-cols-3"
+            class="grid gap-3
+                   md:grid-cols-2"
         >
 
             @forelse (
@@ -346,6 +310,20 @@
                         $document
                             ->publicStatus();
 
+                    if ($status === 'limited') {
+                        $identities = ['student:'.$student->id];
+                        if ($student->person_id !== null) {
+                            $identities[] = 'person:'.$student->person_id;
+                        }
+                        foreach ($identities as $identity) {
+                            $individualStatus = $document->recipientValidity($identity);
+                            if ($individualStatus !== 'not_listed_in_version') {
+                                $status = $individualStatus;
+                                break;
+                            }
+                        }
+                    }
+
                     $statusData =
                         match ($status) {
                             'valid' => [
@@ -355,6 +333,10 @@
 
                             'revoked' => [
                                 'Dicabut',
+                                'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300',
+                            ],
+                            'removed', 'invalid' => [
+                                'Tidak berlaku',
                                 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300',
                             ],
 
@@ -369,41 +351,12 @@
                             ],
                         };
 
-                    $typeLabel =
-                        match (
-                            $document
-                                ->document_type
-                        ) {
-                            'grades' =>
-                                'Rekap Nilai',
-
-                            'attendance' =>
-                                'Rekap Absensi',
-
-                            'lpj' =>
-                                'LPJ Kegiatan',
-
-                            'letter' =>
-                                'Surat',
-
-                            'certificate' =>
-                                'Sertifikat',
-
-                            default =>
-                                str(
-                                    $document
-                                        ->document_type
-                                )
-                                    ->replace(
-                                        '_',
-                                        ' '
-                                    )
-                                    ->title(),
-                        };
+                    $typeLabel = $document->documentTypeLabel();
                 @endphp
 
 
                 <article
+                    wire:key="student-document-{{ $document->id }}"
                     class="flex flex-col
                            rounded-2xl
                            border border-zinc-200
@@ -474,6 +427,9 @@
                             }}
                         </h2>
 
+                        @if (filled(data_get($document->metadata, 'event_name')))
+                            <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">{{ data_get($document->metadata, 'event_name') }}</p>
+                        @endif
 
                         @if (
                             filled(
@@ -494,6 +450,18 @@
                             </div>
 
                         @endif
+
+                        <p class="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+                            Versi {{ $document->revision ?? 1 }}
+                            @switch(data_get($document->metadata, 'recipient_mode'))
+                                @case('individual')
+                                    · Individual
+                                    @break
+                                @case('collective')
+                                    · Kolektif
+                                    @break
+                            @endswitch
+                        </p>
 
                     </div>
 
@@ -567,10 +535,10 @@
                     </div>
 
 
-                    <div class="mt-auto pt-5">
+                    <div class="mt-auto pt-4">
 
                         <div
-                            class="flex gap-2"
+                            class="flex gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-800"
                         >
 
                             {{-- Verifikasi publik --}}
@@ -607,13 +575,13 @@
                                     class="size-4"
                                 />
 
-                                Verifikasi
+                                Lihat Verifikasi
                             </a>
 
 
                             @if (
                                 $status
-                                === 'valid'
+                                === 'valid' && in_array($document->id, $downloadableDocumentIds, true)
                             )
 
                                 <a

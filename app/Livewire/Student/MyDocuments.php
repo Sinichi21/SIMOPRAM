@@ -2,6 +2,7 @@
 
 namespace App\Livewire\Student;
 
+use App\Models\ReportVerification;
 use App\Services\StudentDocumentAccessService;
 use Illuminate\Contracts\View\View;
 use Livewire\Component;
@@ -93,18 +94,7 @@ class MyDocuments extends Component
         |--------------------------------------------------------------------------
         */
 
-        $documentTypes =
-            (clone $base)
-                ->select(
-                    'document_type'
-                )
-                ->distinct()
-                ->orderBy(
-                    'document_type'
-                )
-                ->pluck(
-                    'document_type'
-                );
+        $documentTypes = ReportVerification::listedTypeOptions($base);
 
         /*
         |--------------------------------------------------------------------------
@@ -115,6 +105,7 @@ class MyDocuments extends Component
         $query = $access
             ->queryFor($user)
             ->with([
+                'revisionRoot',
                 'closure.academicYear',
                 'closure.semester',
                 'issuer',
@@ -156,7 +147,8 @@ class MyDocuments extends Component
                             'code',
                             'like',
                             $term
-                        );
+                        )
+                        ->orWhereDocumentMetadataMatches($term);
                 }
             );
         }
@@ -164,10 +156,7 @@ class MyDocuments extends Component
         if (
             $this->documentType !== ''
         ) {
-            $query->where(
-                'document_type',
-                $this->documentType
-            );
+            $query->ofListedType($this->documentType);
         }
 
         $documents = $query
@@ -176,12 +165,17 @@ class MyDocuments extends Component
             )
             ->paginate(12);
 
+        $downloadableDocumentIds = $documents->getCollection()
+            ->filter(fn ($document): bool => $access->mayDownloadArchive($document))
+            ->modelKeys();
+
         return view(
             'livewire.student.my-documents',
             [
                 'student' => $student,
 
                 'documents' => $documents,
+                'downloadableDocumentIds' => $downloadableDocumentIds,
 
                 'documentTypes' => $documentTypes,
 

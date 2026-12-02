@@ -1,70 +1,95 @@
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Verifikasi Dokumen SIMPRAM</title>
-    <style>
-        *{box-sizing:border-box} body{margin:0;background:#f4f4f5;color:#18181b;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.page{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px 16px}.card{width:100%;max-width:760px;overflow:hidden;border:1px solid #e4e4e7;border-radius:20px;background:#fff;box-shadow:0 20px 45px rgba(24,24,27,.08)}.header,.content{padding:28px}.header{border-bottom:1px solid #e4e4e7}.eyebrow,.label{color:#71717a;font-size:12px}.eyebrow{font-weight:700;letter-spacing:.08em;text-transform:uppercase}h1{margin:8px 0 0;font-size:26px}.subtitle,.privacy{color:#71717a;line-height:1.6}.status{margin-bottom:24px;padding:16px 18px;border-radius:14px;border:1px solid}.status strong{display:block;margin-bottom:4px}.valid{border-color:#bbf7d0;background:#f0fdf4;color:#166534}.superseded{border-color:#fde68a;background:#fffbeb;color:#92400e}.revoked{border-color:#fecaca;background:#fef2f2;color:#991b1b}.grid{display:grid;grid-template-columns:1fr 1fr;gap:1px;border:1px solid #e4e4e7;border-radius:14px;overflow:hidden;background:#e4e4e7}.item{padding:16px;background:#fff}.value{margin-top:6px;font-weight:650;word-break:break-word}.checksum-wrap{margin-top:18px;padding:16px;border-radius:14px;background:#f4f4f5}.checksum{margin-top:6px;font-family:monospace;font-size:12px;word-break:break-all}.footer{padding:18px 28px;border-top:1px solid #e4e4e7;color:#71717a;font-size:12px}@media(max-width:640px){.grid{grid-template-columns:1fr}.header,.content{padding:22px}}
-    </style>
-</head>
-<body>
 @php
     $closure = $verification->closure;
-    $school = $verification->school;
+    $scannedVersion = $verification->revision ?? 1;
+    $historical = $latestRevision !== null && $scannedVersion < $latestRevision;
+    $individualAvailable = $verification->registry_status === 'issued';
+    [$heading, $description, $tone] = match ($status) {
+        'valid' => $historical
+            ? ['Berlaku — Versi Historis', 'Dokumen telah direvisi. Versi yang dipindai tetap berlaku.', 'success']
+            : [$individualAvailable ? 'Dokumen Telah Terbit' : 'Dokumen Valid', $individualAvailable ? 'Versi yang dipindai adalah versi terbaru dan masih berlaku.' : 'Kode verifikasi terdaftar dan dokumen masih berstatus resmi.', 'success'],
+        'limited' => ['Berlaku Terbatas', 'Daftar penerima telah berubah. Verifikasi individu untuk memeriksa keberlakuan bagi penerima tertentu.', 'warning'],
+        'invalid' => ['Tidak Berlaku', 'Hubungi penerbit untuk memperoleh versi terbaru.', 'danger'],
+        'revoked' => ['Dokumen Dicabut', 'Penerbit telah mencabut dokumen ini.', 'danger'],
+        'superseded' => ['Dokumen Versi Lama', 'Dokumen pernah diterbitkan resmi. Data sumbernya telah diperbarui.', 'warning'],
+        'reserved' => ['Nomor Direservasi — Belum Terbit', 'Nomor dokumen telah dialokasikan, tetapi dokumen belum resmi diterbitkan.', 'warning'],
+        'pending' => ['Menunggu Persetujuan Penandatangan', 'Dokumen belum memperoleh seluruh persetujuan yang diperlukan.', 'warning'],
+        'cancelled' => ['Registrasi Dibatalkan', 'Nomor yang pernah dialokasikan tetap tercatat.', 'danger'],
+        default => ['Status Belum Tersedia', 'Hubungi penerbit untuk informasi dokumen ini.', 'warning'],
+    };
+    $rows = [
+        'Nomor dokumen' => $verification->document_number ?: '—',
+        'Jenis dokumen' => $verification->documentTypeLabel(),
+        'Judul' => $verification->publicTitle(),
+        'Kegiatan' => data_get($verification->metadata, 'security_classification', 'Biasa') === 'Biasa'
+            ? data_get($verification->metadata, 'event_name') : null,
+        'Penerbit' => $verification->school?->name ?? '—',
+        'Versi dipindai' => 'Versi '.$scannedVersion,
+        'Versi terbaru' => $latestRevision !== null ? 'Versi '.$latestRevision : null,
+        'Tanggal dokumen' => $verification->registry_status ? data_get($verification->metadata, 'document_date') : null,
+        'Diterbitkan' => $verification->issued_at?->format('d/m/Y H:i:s'),
+        'Tahun ajaran' => $closure?->academicYear?->name ?? data_get($verification->metadata, 'academic_year'),
+        'Semester' => $closure?->semester?->name ?? data_get($verification->metadata, 'semester'),
+        'Versi snapshot' => $closure ? 'v'.$closure->version : null,
+        'Periode' => $closure ? null : data_get($verification->metadata, 'period'),
+        'Kelas' => $closure ? null : data_get($verification->metadata, 'classroom'),
+    ];
 @endphp
-<div class="page"><main class="card">
-    <header class="header"><div class="eyebrow">SIMPRAM</div><h1>Verifikasi Dokumen</h1><p class="subtitle">Memeriksa identitas penerbitan dan integritas dokumen resmi SIMPRAM tanpa menampilkan isi privat dokumen.</p></header>
-    <section class="content">
-        @if ($status === 'reserved')
-            <div class="status superseded"><strong>Nomor Direservasi — Belum Terbit</strong>Nomor ini telah dialokasikan untuk dokumen yang sedang disiapkan.</div>
-        @elseif ($status === 'cancelled')
-            <div class="status revoked"><strong>Registrasi Dibatalkan</strong>Nomor yang pernah dialokasikan tetap tercatat.</div>
-        @elseif ($status === 'valid' && $verification->registry_status === 'issued')
-            <div class="status valid"><strong>Dokumen Telah Terbit</strong>Nomor dan informasi penerbitan dokumen ini tercatat dalam SIMPRAM. Verifikasi ini mencakup informasi registrasi.</div>
-        @elseif ($status === 'valid')
-            <div class="status valid"><strong>Dokumen Valid</strong>Kode verifikasi terdaftar dan dokumen masih berstatus resmi.</div>
-        @elseif ($status === 'pending')
-            <div class="status superseded"><strong>Menunggu Persetujuan Penandatangan</strong>Dokumen belum disetujui oleh seluruh Kepala Sekolah yang tercantum sebagai penandatangan.</div>
-        @elseif ($status === 'superseded')
-            <div class="status superseded"><strong>Dokumen Versi Lama</strong>Dokumen pernah diterbitkan resmi, tetapi sumber snapshot kemudian diperbarui.</div>
-        @else
-            <div class="status revoked"><strong>Dokumen Dicabut</strong>Dokumen ini telah dicabut dari daftar dokumen resmi.@if($verification->revocation_reason) Alasan: {{ $verification->revocation_reason }} @endif</div>
-        @endif
-        <div class="grid">
-            <div class="item"><div class="label">Sekolah</div><div class="value">{{ $school?->name ?? '-' }}</div></div>
-            <div class="item"><div class="label">Versi Penerbitan</div><div class="value">{{ $verification->revision ?? 1 }}</div></div>
-            <div class="item"><div class="label">Jenis Dokumen</div><div class="value">{{ $verification->documentTypeLabel() }}</div></div>
-            <div class="item"><div class="label">Judul</div><div class="value">{{ $verification->publicTitle() }}</div></div>
-            <div class="item"><div class="label">Nomor Dokumen</div><div class="value">{{ $verification->document_number ?: '-' }}</div></div>
-            @if ($verification->registry_status)
-                <div class="item"><div class="label">Tanggal Dokumen</div><div class="value">{{ data_get($verification->metadata, 'document_date') }}</div></div>
-            @endif
-            @if ($closure)
-                <div class="item"><div class="label">Tahun Ajaran</div><div class="value">{{ $closure->academicYear?->name ?? '-' }}</div></div>
-                <div class="item"><div class="label">Semester</div><div class="value">{{ $closure->semester?->name ?? '-' }}</div></div>
-                <div class="item"><div class="label">Versi Snapshot</div><div class="value">v{{ $closure->version ?? '-' }}</div></div>
+
+<x-verification-page title="Verifikasi Dokumen">
+    <section class="status-panel" data-tone="{{ $tone }}" aria-labelledby="document-status">
+        <span class="status-mark" aria-hidden="true">
+            @if ($tone === 'success')
+                <flux:icon.shield-check class="icon" />
+            @elseif ($tone === 'danger')
+                <flux:icon.x-circle class="icon" />
             @else
-                @if (data_get($verification->metadata, 'academic_year'))
-                    <div class="item"><div class="label">Tahun Ajaran</div><div class="value">{{ data_get($verification->metadata, 'academic_year') }}</div></div>
-                @endif
-                @if (data_get($verification->metadata, 'semester'))
-                    <div class="item"><div class="label">Semester</div><div class="value">{{ data_get($verification->metadata, 'semester') }}</div></div>
-                @endif
-                @if (data_get($verification->metadata, 'period'))
-                    <div class="item"><div class="label">Periode</div><div class="value">{{ data_get($verification->metadata, 'period') }}</div></div>
-                @endif
-                @if (data_get($verification->metadata, 'classroom'))
-                    <div class="item"><div class="label">Kelas</div><div class="value">{{ data_get($verification->metadata, 'classroom') }}</div></div>
-                @endif
+                <flux:icon.exclamation-triangle class="icon" />
             @endif
-            <div class="item"><div class="label">Diterbitkan</div><div class="value">{{ $verification->issued_at?->format('d/m/Y H:i:s') ?? '-' }}</div></div>
-            <div class="item"><div class="label">Kode Verifikasi</div><div class="value">{{ $verification->code }}</div></div>
-        </div>
-        <div class="checksum-wrap"><div class="label">Checksum Data Sumber SHA-256</div><div class="checksum">{{ $verification->snapshot_checksum ?? '-' }}</div></div>
-        <p class="privacy">Halaman publik tidak menampilkan isi surat, data siswa, nilai individu, atau informasi privat lainnya. Untuk dokumen berklasifikasi Terbatas/Rahasia, judul asli juga disembunyikan.</p>
+        </span>
+        <h2 id="document-status">{{ $heading }}</h2>
+        <p class="muted">{{ $description }}</p>
     </section>
-    <footer class="footer">SIMPRAM · Sistem Informasi Pramuka</footer>
-</main></div>
-</body>
-</html>
+
+    <dl class="data-grid" aria-label="Informasi dokumen">
+        @foreach ($rows as $label => $value)
+            @if (filled($value))
+                <div class="data-row"><dt>{{ $label }}</dt><dd>{{ $value }}</dd></div>
+            @endif
+        @endforeach
+    </dl>
+
+    @if ($publicChanges->isNotEmpty())
+        <section class="inset">
+            <h2>Ringkasan perubahan</h2>
+            <ul class="change-list">
+                @foreach ($publicChanges as $change)
+                    <li><strong>Versi {{ $change->revision }}</strong> · {{ $change->revision_summary }}</li>
+                @endforeach
+            </ul>
+        </section>
+    @endif
+
+    <section class="privacy">
+        <flux:icon.lock-closed class="icon" aria-hidden="true" />
+        <div>
+            <h2>Privasi penerima dilindungi</h2>
+            <p class="muted">Daftar penerima dan isi dokumen tidak ditampilkan kepada publik.</p>
+        </div>
+    </section>
+
+    @if ($individualAvailable)
+        <a class="primary" href="{{ route('reports.verify-recipient.show', $verification->code) }}">
+            <flux:icon.shield-check class="icon" aria-hidden="true" />
+            Verifikasi Individu
+        </a>
+        <a class="secondary" href="{{ route('reports.verify-recipient.manual') }}">Verifikasi dengan Hash Dokumen</a>
+    @endif
+
+    <details>
+        <summary>Informasi teknis</summary>
+        <dl class="technical">
+            <div><dt>Kode verifikasi</dt><dd><code>{{ $verification->code }}</code></dd></div>
+            <div><dt>Checksum data sumber SHA-256</dt><dd><code>{{ $verification->snapshot_checksum ?? '—' }}</code></dd></div>
+        </dl>
+    </details>
+</x-verification-page>

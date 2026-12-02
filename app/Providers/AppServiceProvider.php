@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Events\InboxChanged;
 use App\Http\Middleware\RequireCurrentSchool;
 use App\Http\Middleware\SetCurrentSchool;
 use App\Http\Middleware\SetGlobalContentContext;
@@ -13,9 +14,11 @@ use App\Models\User;
 use App\Services\ActivityNotificationService;
 use App\Support\SchoolContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\View;
 use Illuminate\Support\ServiceProvider;
@@ -40,6 +43,22 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Event::listen(NotificationSent::class, function (NotificationSent $event): void {
+            if ($event->channel !== 'database' || ! ($event->notifiable instanceof User)
+                || ! in_array(config('notifications.mode'), ['realtime', 'hybrid'], true)) {
+                return;
+            }
+
+            $recipientId = $event->notifiable->id;
+            DB::afterCommit(function () use ($recipientId): void {
+                try {
+                    InboxChanged::dispatch($recipientId);
+                } catch (\Throwable $exception) {
+                    report($exception);
+                }
+            });
+        });
+
         $this->configureDefaults();
 
         Activity::updated(fn (Activity $activity) => app(ActivityNotificationService::class)->updated($activity));

@@ -64,6 +64,7 @@ final class ModuleWorkspace
                     self::link('Surat Keluar', 'letters.outgoing', 'letters.view'),
                     self::link('Template Surat', 'letters.templates', 'letters.templates'),
                     self::link('Pengaturan Persuratan', 'letters.settings', 'letters.settings'),
+                    self::link('Master Jenis Dokumen', 'letters.document-types', 'document_types.view', scope: 'global'),
                     self::link('Dokumen Sekolah', 'settings.school-documents', 'school_documents.view'),
                 ],
             ],

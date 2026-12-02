@@ -15,6 +15,7 @@ use Endroid\QrCode\Writer\SvgWriter;
 use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use JsonSerializable;
@@ -906,7 +907,8 @@ class ReportVerificationService
                     'code',
                     $code
                 )
-                ->where(fn ($query) => $query->whereNull('registry_status')->orWhereNotNull('external_number'))
+                ->where(fn ($query) => $query->whereNull('registry_status')->orWhereNotNull('external_number')
+                    ->orWhere('revision_state', 'published'))
                 ->firstOrFail();
 
         $verification->increment(
@@ -936,6 +938,29 @@ class ReportVerificationService
         string $reason,
         ?int $revokedBy = null
     ): ReportVerification {
+        if ($verification->registry_status === 'issued') {
+            $this->assertTenant($verification);
+
+            return DB::transaction(function () use ($verification, $reason, $revokedBy): ReportVerification {
+                $root = ReportVerification::query()->where('school_id', $verification->school_id)
+                    ->lockForUpdate()->findOrFail($verification->revision_root_id ?? $verification->id);
+                $wasRevoked = $root->isRevoked();
+                $revoked = $this->revokeRecord($root, $reason, $revokedBy);
+                if (! $wasRevoked) {
+                    $recipients = app(RegistryDocumentRevision::class)->versions($root)->where('registry_status', 'issued')
+                        ->get()->flatMap(fn (ReportVerification $version) => $version->metadata['recipients'] ?? [])->all();
+                    app(ExternalDocumentRegistry::class)->notifyRecipients($root, $recipients, 'Dokumen Anda telah dicabut');
+                }
+
+                return $revoked;
+            });
+        }
+
+        return $this->revokeRecord($verification, $reason, $revokedBy);
+    }
+
+    private function revokeRecord(ReportVerification $verification, string $reason, ?int $revokedBy): ReportVerification
+    {
         $this->assertTenant(
             $verification
         );

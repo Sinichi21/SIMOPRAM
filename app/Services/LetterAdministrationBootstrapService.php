@@ -12,6 +12,13 @@ use App\Models\ScoutAdministrationProfile;
 
 class LetterAdministrationBootstrapService
 {
+    public const DEFAULT_TYPES = [
+        ['01', 'Surat Permohonan', 'Permohonan izin, narasumber, peminjaman barang, dan permohonan sejenis.'],
+        ['02', 'Surat Pemberitahuan', 'Pemberitahuan kegiatan, edaran, dan komunikasi rutin.'],
+        ['03', 'SK / Piagam / Sertifikat', 'Surat keputusan, piagam, sertifikat, dan surat keterangan penghargaan.'],
+        ['04', 'Surat Tugas / Surat Perintah', 'Surat tugas atau surat perintah untuk pelaksanaan kegiatan.'],
+    ];
+
     public function ensureForSchool(int $schoolId): void
     {
         $school = School::query()->with('scoutGroups')->findOrFail($schoolId);
@@ -61,13 +68,7 @@ class LetterAdministrationBootstrapService
             );
         }
 
-        $types = [
-            ['01', 'Surat Permohonan', 'Permohonan izin, narasumber, peminjaman barang, dan permohonan sejenis.'],
-            ['02', 'Surat Pemberitahuan', 'Pemberitahuan kegiatan, edaran, dan komunikasi rutin.'],
-            ['03', 'SK / Piagam / Sertifikat', 'Surat keputusan, piagam, sertifikat, dan surat keterangan penghargaan.'],
-            ['04', 'Surat Tugas / Surat Perintah', 'Surat tugas atau surat perintah untuk pelaksanaan kegiatan.'],
-        ];
-        foreach ($types as $i => [$code, $name, $description]) {
+        foreach (self::DEFAULT_TYPES as $i => [$code, $name, $description]) {
             LetterType::withoutGlobalScope('school')->firstOrCreate(
                 ['school_id' => $schoolId, 'code' => $code],
                 ['name' => $name, 'description' => $description, 'is_active' => true, 'sort_order' => $i + 1]

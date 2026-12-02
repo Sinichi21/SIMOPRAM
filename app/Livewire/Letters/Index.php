@@ -248,6 +248,11 @@ class Index extends Component
 
         $validated = $this->validate();
         unset($validated['attachments']);
+        $type = filled($validated['letter_type_id'] ?? null)
+            ? LetterType::query()->where('is_active', true)->find($validated['letter_type_id']) : null;
+        if (filled($validated['letter_type_id'] ?? null) && $type === null) {
+            throw ValidationException::withMessages(['letter_type_id' => 'Jenis dokumen tidak aktif atau tidak tersedia untuk sekolah ini.']);
+        }
 
         $signatorySource = $validated['signatory_source'] ?? 'master';
         unset($validated['signatory_source']);
@@ -317,7 +322,6 @@ class Index extends Component
          */
         if ($this->direction === 'outgoing' && $this->status === 'published' && blank($validated['letter_number'] ?? null)) {
             $date = Carbon::parse($this->letter_date);
-            $type = LetterType::query()->findOrFail($this->letter_type_id);
             $field = LetterField::query()->findOrFail($this->letter_field_id);
             $validated['letter_number'] = $numberService->nextOutgoing($schoolId, $date, $type, $field, $this->administration_type);
             $this->letter_number = $validated['letter_number'];
