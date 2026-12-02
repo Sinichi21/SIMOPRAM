@@ -10,7 +10,10 @@
         <flux:heading size="lg">Penerbitan Massal · Tinjau dan Konfirmasi</flux:heading>
         <div class="space-y-1 text-sm">
             <p class="font-semibold">{{ $registry['title'] }}</p>
-            <p>{{ $bulkCategory }} · {{ $registry['document_date'] ?? '' }} · {{ \App\Enums\ScoutAdministrationType::tryFrom($registry['administration_type'] ?? '')?->label() }}</p>
+            <p>{{ $letterTypes->firstWhere('id', $registry['type_id'] ?? null)?->name }} · {{ $registry['document_date'] ?? '' }} · {{ \App\Enums\ScoutAdministrationType::tryFrom($registry['administration_type'] ?? '')?->label() }}</p>
+            @if ($activityTitle = $registryActivities->get($registry['activity_id'] ?? null))
+                <p>Kegiatan {{ $activityTitle }}</p>
+            @endif
             <p>{{ count($bulkPreview) }} penerima · {{ $bulkMode === 'collective' ? '1 dokumen kolektif untuk '.$bulkGroupName : count($bulkPreview).' dokumen perorangan' }}</p>
             @foreach ($signatoryPreview as $signatory)
                 <p>{{ $signatory['name'] }} · {{ $signatory['position'] }}</p>
@@ -32,6 +35,8 @@
             </table>
         </div>
         <flux:error name="registry" />
+        <flux:error name="registry.type_id" />
+        <flux:error name="registry.activity_id" />
         <flux:error name="bulkPersonIds" />
         <flux:error name="bulkExternalNames" />
         @foreach ($errors->get('signatories.*') as $messages)

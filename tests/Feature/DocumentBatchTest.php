@@ -1,5 +1,6 @@
 <?php
 
+use App\Livewire\Letters\DocumentTypes;
 use App\Livewire\Reports\PublishedDocuments\Index;
 use App\Models\AcademicYear;
 use App\Models\Activity;
@@ -17,6 +18,7 @@ use App\Models\SchoolDocumentSetting;
 use App\Models\ScoutGroup;
 use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
+use App\Models\Semester;
 use App\Models\Student;
 use App\Models\User;
 use App\Services\BulkDocumentRegistry;
@@ -39,6 +41,16 @@ test('the wizard reserves and issues one collective document from a mixed roster
     $recipient = User::factory()->create();
     $recipient->schoolMemberships()->create(['school_id' => $schoolId]);
     Student::factory()->create(['school_id' => $schoolId, 'person_id' => $person->id, 'user_id' => $recipient->id, 'name' => 'Siswa Barung']);
+    $activity = Activity::factory()->create(['school_id' => $schoolId, 'title' => 'Pesta Barung']);
+    $semester = Semester::query()->create([
+        'academic_year_id' => $activity->academic_year_id,
+        'name' => 'Ganjil',
+        'semester_number' => 1,
+        'start_date' => now()->startOfYear(),
+        'end_date' => now()->endOfYear(),
+        'is_active' => true,
+    ]);
+    $activity->update(['semester_id' => $semester->id]);
 
     Livewire::test(Index::class)
         ->assertSee('Terbitkan massal')
@@ -46,7 +58,7 @@ test('the wizard reserves and issues one collective document from a mixed roster
         ->set('registry.title', 'Barung Terkompak')
         ->set('registry.type_id', LetterType::query()->where('code', '03')->sole()->id)
         ->set('registry.field_id', LetterField::query()->where('code', 'C')->sole()->id)
-        ->set('bulkCategory', 'Kekompakan')
+        ->set('registry.activity_id', $activity->id)
         ->set('bulkMode', 'collective')
         ->set('bulkGroupName', 'Barung Merah')
         ->set('signatories.0.name', 'Pembina Panitia')
@@ -60,6 +72,7 @@ test('the wizard reserves and issues one collective document from a mixed roster
         ->call('nextBulkStep')
         ->assertSee('2 penerima')
         ->assertSee('Ketua Kegiatan')
+        ->assertSee('Kegiatan Pesta Barung')
         ->call('saveBulk', 'reserved')
         ->assertHasNoErrors()
         ->assertSee('Daftar Batch');
@@ -68,6 +81,8 @@ test('the wizard reserves and issues one collective document from a mixed roster
     $document = $batch->documents()->sole();
     $number = $document->document_number;
     expect($document->metadata['recipients'])->toHaveCount(2);
+    expect($document->metadata['activity_id'])->toBe($activity->id)
+        ->and($document->metadata['event_name'])->toBe('Pesta Barung');
     $verificationUrl = route('reports.verify', $document->code);
     expect($recipient->notifications()->count())->toBe(0);
     $this->get($verificationUrl)->assertSee('Nomor dokumen telah dialokasikan, tetapi dokumen belum resmi diterbitkan.');
@@ -82,11 +97,11 @@ test('the wizard reserves and issues one collective document from a mixed roster
     expect($document->fresh()->document_number)->toBe($number);
     expect($batch->fresh()->status)->toBe('issued');
     $this->get(route('reports.published-documents.show', $document->code))->assertSee('Siswa Barung')->assertDontSee('Nama baru');
-    $this->get($verificationUrl)->assertSee('Dokumen Telah Terbit')->assertDontSee('Siswa Barung')->assertDontSee('Tamu Kegiatan');
+    $this->get($verificationUrl)->assertSee('Dokumen Telah Terbit')->assertSee('Pesta Barung')->assertDontSee('Siswa Barung')->assertDontSee('Tamu Kegiatan');
     $exports = Livewire::test(Index::class)
         ->call('exportBatch', $batch->id, 'csv')->assertFileDownloaded('batch-'.$batch->id.'.csv');
     $csv = base64_decode(data_get($exports->effects, 'download.content'));
-    expect($csv)->toContain('signatory_2_name', 'Ketua Panitia');
+    expect($csv)->toContain('document_type', 'signatory_2_name', 'Ketua Panitia', 'SK / Piagam / Sertifikat', 'Pesta Barung');
     $exports
         ->call('exportBatch', $batch->id, 'xlsx')->assertFileDownloaded('batch-'.$batch->id.'.xlsx')
         ->call('exportBatch', $batch->id, 'zip')->assertFileDownloaded('batch-'.$batch->id.'.zip');
@@ -115,6 +130,14 @@ test('an individual batch produces unique numbers and repeated requests reuse th
     expect($batch->documents()->distinct()->pluck('code'))->toHaveCount(100);
     $this->assertDatabaseCount('document_batches', 1);
     $this->assertDatabaseCount('report_verifications', 100);
+
+    $newRecipient = Student::factory()->create(['school_id' => app(SchoolContext::class)->id()]);
+    $source = $batch->documents()->firstOrFail();
+    $added = $service->addIssuedRecipient($source->code, 'student:'.$newRecipient->id);
+    $retryAddition = $service->addIssuedRecipient($source->code, 'student:'.$newRecipient->id);
+    expect($retryAddition->id)->toBe($added->id);
+    expect($added->document_number)->not->toBe($source->document_number);
+    expect($batch->documents()->count())->toBe(101);
 });
 
 test('recipient search matches canonical names without expanding wildcards or including another school', function () {
@@ -206,7 +229,6 @@ test('both recipient selectors open unfiltered with compact pagination', functio
             ->set('registry.title', 'Piagam Kegiatan')
             ->set('registry.type_id', LetterType::query()->where('code', '03')->sole()->id)
             ->set('registry.field_id', LetterField::query()->where('code', 'C')->sole()->id)
-            ->set('bulkCategory', 'Peserta')
             ->call('nextBulkStep');
     } else {
         $selector->call('openRegistry');
@@ -217,6 +239,66 @@ test('both recipient selectors open unfiltered with compact pagination', functio
         ->call('nextPage', 'recipientsPage')->assertSee('Halaman 2 dari 13')
         ->call('previousPage', 'recipientsPage')->assertSee('Halaman 1 dari 13');
 })->with(['external', 'bulk']);
+
+test('registry activity options default to the active semester and allow a past school year', function (string $flow) {
+    $schoolId = app(SchoolContext::class)->id();
+    $year = AcademicYear::factory()->create(['school_id' => $schoolId]);
+    $active = Semester::query()->create([
+        'academic_year_id' => $year->id, 'name' => 'Ganjil', 'semester_number' => 1,
+        'start_date' => now()->startOfYear(), 'end_date' => now()->endOfYear(), 'is_active' => true,
+    ]);
+    $previousYear = AcademicYear::factory()->create(['school_id' => $schoolId, 'is_active' => false]);
+    $inactive = Semester::query()->create([
+        'academic_year_id' => $previousYear->id, 'name' => 'Genap', 'semester_number' => 2,
+        'start_date' => now()->startOfYear(), 'end_date' => now()->endOfYear(), 'is_active' => false,
+    ]);
+    $current = Activity::factory()->create(['school_id' => $schoolId, 'academic_year_id' => $year->id, 'semester_id' => $active->id, 'title' => 'Latihan Semester Aktif']);
+    $old = Activity::factory()->create(['school_id' => $schoolId, 'academic_year_id' => $previousYear->id, 'semester_id' => $inactive->id, 'title' => 'Latihan Semester Lama']);
+    $foreign = Activity::factory()->create(['semester_id' => $active->id, 'title' => 'Latihan Sekolah Luar']);
+
+    $form = Livewire::test(Index::class)->call($flow === 'bulk' ? 'openBulkRegistry' : 'openRegistry')
+        ->assertSee('Latihan Semester Aktif')
+        ->assertDontSee('Latihan Semester Lama')->assertDontSee('Latihan Sekolah Luar')
+        ->assertSee('Tanpa kegiatan')
+        ->set('registry.title', 'Surat Kegiatan')
+        ->set('registry.type_id', LetterType::query()->where('code', '02')->sole()->id)
+        ->set('registry.field_id', LetterField::query()->where('code', 'C')->sole()->id)
+        ->set('registry.activity_id', $current->id)
+        ->set('registrySemester', (string) $inactive->id)->assertSet('registry.activity_id', null)
+        ->assertSee($previousYear->name)->assertSee('Latihan Semester Lama')->assertDontSee('Latihan Semester Aktif')
+        ->set('registry.activity_id', $foreign->id)
+        ->call($flow === 'bulk' ? 'nextBulkStep' : 'registerExternal', ...($flow === 'bulk' ? [] : ['draft']))
+        ->assertHasErrors('registry.activity_id')
+        ->set('registry.activity_id', $old->id);
+
+    if ($flow === 'bulk') {
+        $form->call('nextBulkStep')->set('bulkExternalNames', 'Panitia')->call('nextBulkStep')
+            ->assertSee('Latihan Semester Lama')->call('saveBulk', 'draft')->assertHasNoErrors();
+    } else {
+        $form->set('registry.recipient', 'Panitia')->call('registerExternal', 'draft')->assertHasNoErrors();
+    }
+
+    expect(ReportVerification::query()->sole()->metadata)
+        ->toMatchArray(['activity_id' => $old->id, 'event_name' => 'Latihan Semester Lama']);
+})->with(['single', 'bulk']);
+
+test('the registry dropdown and settings share the school document type catalog', function () {
+    $form = Livewire::test(Index::class)->call('openBulkRegistry')
+        ->assertSeeHtml('data-select-search-create')
+        ->call('addDocumentType', ' ')->assertHasErrors('newDocumentType')
+        ->call('addDocumentType', 'Piagam Partisipasi')->assertHasNoErrors()
+        ->assertSee('Piagam Partisipasi');
+    $type = LetterType::query()->where('name', 'Piagam Partisipasi')->sole();
+    $form->assertSet('registry.type_id', $type->id);
+
+    Livewire::test(DocumentTypes::class)->assertSee('Piagam Partisipasi')
+        ->set('newDocumentType', '  piagam   partisipasi  ')->call('save')->assertHasNoErrors()
+        ->set('newDocumentType', 'Sertifikat Pelatihan')->call('save')->assertHasNoErrors();
+
+    expect(LetterType::query()->count())->toBe(6);
+    expect($type->code)->toBe('05');
+    Livewire::test(Index::class)->call('openRegistry')->assertSee('Sertifikat Pelatihan');
+});
 
 test('the activity filter includes only active registrations from the selected school activity', function () {
     $schoolId = app(SchoolContext::class)->id();

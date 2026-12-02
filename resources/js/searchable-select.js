@@ -4,7 +4,7 @@
 
     let active = null;
     let sequence = 0;
-    const normalize = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim();
+    const normalize = (text) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase().trim().replace(/\s+/g, ' ');
     const eligible = (element) => element instanceof HTMLSelectElement && !element.matches(':disabled') && !element.closest('[data-native-select]');
 
     function close(restoreFocus = false) {
@@ -104,8 +104,30 @@
             if (!button.disabled) active.buttons.push(button);
             fragment.append(button);
         });
+        const newName = input.value.trim();
+        const canCreate = Boolean(query && select.dataset.selectSearchCreate === 'true'
+            && !options.some((option) => normalize(option.dataset.selectSearchName ?? option.label) === query));
+        if (canCreate) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.tabIndex = -1;
+            button.id = `${list.id}-create`;
+            button.className = 'select-search-option';
+            button.setAttribute('role', 'option');
+            button.setAttribute('aria-selected', 'false');
+            button.textContent = `Tambah “${newName}”`;
+            button.addEventListener('pointerdown', (event) => event.preventDefault());
+            button.addEventListener('click', () => {
+                close(true);
+                select.dispatchEvent(new CustomEvent('select-search-create', { bubbles: true, detail: newName }));
+            });
+            active.buttons.push(button);
+            fragment.append(button);
+        }
         list.replaceChildren(fragment);
-        status.textContent = options.length ? `${options.length} pilihan${select.multiple ? ' · pilih satu atau lebih' : ''}` : 'Tidak ada pilihan yang cocok.';
+        status.textContent = options.length
+            ? `${options.length} pilihan${select.multiple ? ' · pilih satu atau lebih' : ''}`
+            : (canCreate ? 'Pilihan baru dapat ditambahkan.' : 'Tidak ada pilihan yang cocok.');
         const selected = active.buttons.findIndex((button) => button.getAttribute('aria-selected') === 'true');
         highlight(selected >= 0 ? selected : (active.buttons.length ? 0 : -1));
         position();

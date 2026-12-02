@@ -3,6 +3,7 @@
 namespace App\Livewire\Notifications;
 
 use App\Notifications\BlogModeration;
+use App\Notifications\DocumentIssued;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -47,6 +48,16 @@ class Inbox extends Component
         $this->dispatch('inbox-changed');
     }
 
+    public function openDocument(string $id): void
+    {
+        abort_unless(auth()->user()?->can('report_verifications.view'), 403);
+        $notification = $this->notifications()->where('type', DocumentIssued::class)->whereKey($id)->first();
+        $code = $notification?->data['management_code'] ?? null;
+        abort_unless(is_string($code) && preg_match('/^[a-f0-9]{48}$/D', $code), 404);
+        $notification->markAsRead();
+        $this->redirectRoute('reports.published-documents.show', ['code' => $code]);
+    }
+
     #[On('inbox-changed')]
     public function refreshInbox(): void {}
 
@@ -67,6 +78,7 @@ class Inbox extends Component
             'mode' => in_array(config('notifications.mode'), ['realtime', 'hybrid'], true) ? config('notifications.mode') : 'polling',
             'recipientId' => auth()->id(),
             'blogType' => BlogModeration::class,
+            'documentType' => DocumentIssued::class,
         ])->layout('layouts.app', ['title' => 'Notifikasi']);
     }
 

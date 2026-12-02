@@ -14,7 +14,7 @@ PHP-FPM dan ekstensi Redis tidak tersedia pada CLI Windows lokal. Konfigurasi Ng
 
 Blog moderation dan penerbitan eksternal menulis notifikasi database di transaksi bisnis. Registrasi mengirim satu pesan ke setiap akun aktif yang memenuhi relasi identitas dan keanggotaan sekolah. Lock dan transisi status penerbitan mencegah pemrosesan ulang dokumen yang sudah berhasil. Notifikasi baru tidak dibuat untuk reservasi atau data historis. Index gabungan mencakup tipe penerima, ID penerima, dan `read_at`. Query inbox membatasi akun, sekolah aktif, dan pesan global milik akun tersebut.
 
-Laravel membuat sinyal broadcast setelah commit melalui listener `NotificationSent`. Sinyal hanya meminta penyegaran, tanpa metadata dokumen. Retry broadcast tidak membuat baris inbox baru. Jika enqueue atau pengiriman gagal, baris inbox tetap tersedia. Job broadcast yang sempat masuk antrean dapat di-retry. Sinyal yang gagal masuk antrean dipulihkan melalui refresh, navigasi, atau reconnect. Inbox menampilkan data tersimpan tanpa memutar ulang toast historis. Toast dan matriks event revisi, pencabutan, approval, dan penghargaan belum tersedia.
+Laravel membuat sinyal broadcast setelah commit melalui listener `NotificationSent`. Sinyal hanya meminta penyegaran, tanpa metadata dokumen. Retry broadcast tidak membuat baris inbox baru. Jika enqueue atau pengiriman gagal, baris inbox tetap tersedia. Job broadcast yang sempat masuk antrean dapat di-retry. Sinyal yang gagal masuk antrean dipulihkan melalui refresh, navigasi, atau reconnect. Inbox menerima pengajuan dan hasil approval revisi, versi baru, pengurangan penerima, dan pencabutan. Tautan pengajuan mengulangi pemeriksaan izin pada detail tujuan. Toast dan notifikasi khusus prestasi masih terbuka.
 
 ## Environment
 

@@ -10,9 +10,9 @@ Audit dilakukan pada branch `feat/multi-tenant-blog-cms` dengan working tree awa
 | Penerima dan penandatangan | Selector yang dipakai registrasi dan batch mempertahankan pilihan saat filter berubah. Pencarian menerima nama profil dan nama People. Pilihan penandatangan yang sudah tersedia disimpan dalam snapshot. |
 | Batch dan ekspor | Batas transaksi batch sekarang 100 penerima. CSV, XLSX, dan ZIP QR tetap melalui ekspor yang sudah tersedia. Batch masih diproses sinkron. |
 | Dokumen Saya | Siswa dapat melihat registrasi terbit yang terhubung dengan identitasnya, termasuk saat arsip belum tersedia. Akses arsip registrasi mensyaratkan klasifikasi Biasa, status valid, dan satu penerima terdaftar. |
-| Revisi dan keberlakuan | Beberapa penerbit internal memiliki rekam revisi atau penggantian. Model tersebut belum menyediakan revisi administratif bernomor tetap, validitas kumulatif, atau validitas individu. |
-| Verifikasi dan berbagi | QR publik memakai rute `reports.verify` dan tetap membuka dokumen lama. Alasan pencabutan tersimpan untuk administrasi. Kredensial verifikasi individu dan tautan berbagi belum tersedia. |
-| Notifikasi | Penerbitan eksternal menulis pesan ke inbox anggota yang berhak. Navbar dan inbox mendukung polling serta integrasi Echo/Reverb. Matriks event dokumen lainnya masih terbuka. |
+| Revisi dan keberlakuan | Registry eksternal memakai baris induk dan snapshot versi bernomor tetap. Revisi mendukung perubahan judul, koreksi nama penerima terdaftar, serta penambahan dan pengurangan penerima kolektif. Approval dilakukan oleh super admin lain dan publikasi langsung efektif. |
+| Verifikasi dan berbagi | QR lama tetap memakai URL sebelumnya. Setiap versi terbit mempunyai kode baru. Masa berlaku tautan privat dapat dipilih dan tautan dapat dicabut per penerima serta versi. |
+| Notifikasi | Inbox menerima penerbitan eksternal, pengajuan dan keputusan revisi, perubahan daftar penerima, serta pencabutan. Navbar dan inbox mendukung polling serta integrasi Echo/Reverb. |
 
 ## Penggunaan
 
@@ -23,15 +23,33 @@ Audit dilakukan pada branch `feat/multi-tenant-blog-cms` dengan working tree awa
 
 ## Keamanan dan kompatibilitas
 
-Operasi registry menggunakan sekolah aktif dan izin `report_verifications.view` serta `report_verifications.manage`. Akses siswa memakai sekolah profil siswa dan identitas penerima pada registry. Dokumen lama tetap dicari melalui metadata kepemilikan dan arsip yang sudah dipakai sebelumnya. Perubahan ini memakai tabel, izin, rute, dan kode QR yang tersedia. Tidak ada migrasi, backfill, atau domain event baru.
+Operasi registry menggunakan sekolah aktif dan izin `report_verifications.view` serta `report_verifications.manage`. Akses siswa memakai sekolah profil siswa dan identitas penerima pada registry. Dokumen lama tetap dicari melalui metadata kepemilikan dan arsip yang sudah dipakai sebelumnya. Tiga migrasi aditif menambah kolom revisi registry, tabel credential penerima, serta relasi dokumen pada catatan prestasi. Root eksternal lama tetap menjadi versi awal melalui struktur yang sudah ada, tanpa backfill.
 
-## Urutan pekerjaan tersisa
+## Revisi dan verifikasi
 
-1. Tetapkan identitas induk versi pada registry dengan migrasi aditif. Pertahankan rute QR, nomor, snapshot, dan status historis. Gunakan status distribusi tidak diketahui saat bukti distribusi tidak tersedia.
-2. Implementasikan kebijakan dan approval revisi, validitas kumulatif dan per penerima, pencabutan lintas versi, serta perubahan batch pascaterbit dalam transaksi yang konsisten.
-3. Tambahkan kredensial privat dengan hash, batas waktu, pencabutan, rate limit, dan respons minimal. Hubungkan arsip per versi, permintaan dokumen, akses pembina atau wali yang berwenang, penghargaan, serta ekspor per versi.
-4. Persist notifikasi per penerima dengan kunci idempotensi setelah transaksi bisnis berhasil. Bangun inbox dan polling sebelum mengaktifkan broadcast privat. Payload realtime cukup memicu sinkronisasi inbox.
-5. Uji MySQL, akses antar sekolah, concurrency, browser, dan delivery aktual dua sesi. Verifikasi kapasitas VPS sebelum pekerjaan Reverb, WSS, reverse proxy, process manager, atau perubahan queue worker.
+1. Di detail versi terbaru, ajukan revisi dengan alasan internal dan ringkasan publik. Super admin lain membuka pengajuan dari inbox atau riwayat versi. Saat disetujui, sistem memeriksa ulang versi dasar dalam transaksi dan menggunakan kembali nomor induk. Surat keputusan dan penetapan memerlukan proses penggantian di luar alur ini.
+2. Penambahan penerima mempertahankan versi yang sudah berlaku. Pengurangan membatasi versi yang pernah mencantumkan penerima tersebut. Koreksi membuat snapshot yang mengandung kesalahan tidak berlaku. Penambahan kembali berlaku melalui versi baru. Pencabutan induk berlaku pada seluruh QR dalam seri.
+3. Dari detail versi terbit, pilih penerima, tujuan, masa berlaku 24 jam, 3, 7, atau 30 hari, dan apakah nama ditampilkan. Credential 256 bit disimpan sebagai hash. Fragment tautan diisi ke formulir POST dan dihapus dari address bar sebelum pengiriman. Hasil dibatasi satu penerima dan satu versi, dengan `no-store`, `noindex`, dan `no-referrer`. Pencabutan tautan mencakup credential aktif untuk penerima pada versi yang dipilih.
+4. Dari dokumen dalam batch individual terbit, masukkan identitas penerima tambahan untuk membuat satu nomor dan QR baru. Permintaan ulang untuk penerima yang sama memakai dokumen yang sudah tercatat. Pada batch kolektif, ubah keanggotaan lewat revisi. Ekspor batch memakai versi terbaru dari tiap dokumen.
+5. Tautkan dokumen ke catatan prestasi atau TKK yang sudah ada melalui detail dokumen. Sistem memeriksa tenant dan kecocokan siswa atau pembina dengan snapshot penerima terbaru.
+
+## Batasan
+
+Kebijakan revisi saat ini diterapkan di backend dengan approval wajib. Pengaturan per jenis, override keberlakuan, revisi penandatangan atau tanggal, dan jadwal efektif masih terbuka. Perubahan batch memakai detail dokumen per item dan ekspor versi terkini. Ekspor khusus penerima tambahan dan operasi batch multi-item masih terbuka. Tautan privat hanya untuk penerima terdaftar dan memberikan status verifikasi. Pengujian MySQL serentak, browser, dan WSS dua sesi masih memerlukan staging.
+
+## Refinement detail dokumen, revisi, dan pencetakan
+
+Detail registry menampilkan ringkasan dan tab memakai Blade dan Flux yang sudah digunakan aplikasi. Form berbagi, arsip, pengelolaan kode, serta pencabutan tersedia melalui modal. Revisi menggunakan halaman Livewire terpisah. Penambahan batch individual dan pengaitan prestasi existing memakai halaman pencarian berpaginasi. Pengguna memilih nama atau catatan yang ditampilkan, sementara backend tetap memvalidasi identitas dan tenant.
+
+Revisi gabungan memakai query kandidat registrasi eksternal untuk pencarian penambahan. Pengurangan dan koreksi dibatasi snapshot versi dasar. Satu pengajuan menerima penambahan, pengurangan, koreksi, dan perubahan judul. Sistem mempertahankan nomor serta aturan approval, stale-base lock, dan perlakuan versi historis yang sudah ada.
+
+Kode Verifikasi Penerima (RVC) terdiri dari 12 karakter Crockford Base32 yang dihasilkan secara acak dan ditampilkan sebagai `XXXX-XXXX-XXXX`. Tabel `document_print_credentials` menyimpan nilai terenkripsi dan digest HMAC-SHA-256 yang diindeks dalam scope dokumen induk. Regenerasi menonaktifkan kode sebelumnya tanpa mengubah versi. Kunci aplikasi perlu dipertahankan atau dimigrasikan secara eksplisit sebelum rotasi kunci, karena digest lookup bergantung padanya. Akses cetak memakai izin existing `report_verifications.view`, `report_verifications.manage`, dan `reports.export`. RVC yang dicabut disimpan dalam riwayat. Token tautan berbagi tetap terpisah, dengan masa berlaku bawaan 24 jam.
+
+Nomor dan URL QR memakai registry existing. Ekspor versi tertentu memakai `snapshot_checksum` SHA-256 yang sudah ada, dengan satu baris per penerima ber-RVC yang berlaku dalam versi tersebut. CSV memakai perlindungan formula injection dan XLSX mempertahankan nilai sebagai string. Reservasi baru membuat checksum melalui perhitungan existing dan mempertahankannya ketika diterbitkan. Hash historis dan hash arsip tidak dihitung ulang. Verifikasi manual menerima hash snapshot dan RVC bila hash hanya cocok dengan satu versi terbit. Lookup yang ambigu ditolak.
+
+Gunakan **Tindakan lainnya → Tandai Sudah Diedarkan** pada versi yang diterbitkan dan masih berlaku, termasuk berlaku terbatas. Sistem menyimpan waktu konfirmasi dan mencatatnya pada audit versi tersebut. Konfirmasi ulang tidak mengganti waktu pertama. Versi baru dan versi lama tanpa catatan ditampilkan sebagai **Belum tercatat**. Catatan distribusi tidak mengubah validitas atau proses persetujuan.
+
+RVC tersedia untuk penerima dengan identitas terdaftar yang stabil. Dokumen lama dapat menyiapkan kode dari tab penerima dengan tindakan eksplisit. Belum tersedia penerbitan RVC bagi penerima eksternal tanpa identitas stabil, pengelolaan RVC oleh pemilik atau wali, pembuatan prestasi baru dari dokumen, serta ekspor RVC lintas batch dan ZIP khusus cetak. Preview revisi menampilkan daftar perubahan dan ringkasan, dengan dampak validitas final dihitung saat approval. Simpan draft, analisis per versi sebelum approval, dan filter snapshot yang lebih rinci masih terbuka. Jalankan migrasi aditif pada staging sebelum menguji detail, pencetakan, dan QR historis.
 
 ## Deployment dan rollback
 
@@ -39,4 +57,6 @@ Di staging, uji daftar penerima pada basis data yang digunakan, penerbitan 100 d
 
 ## Verifikasi lokal
 
-Suite regresi persuratan lulus 59 tes dengan 400 asersi, termasuk interaksi Livewire, keluaran verifikasi HTTP, identitas lintas sekolah, dan penerbitan batch 100 dokumen. Pint dan `git diff --check` lulus. Pengujian browser, MySQL serentak, dan pengiriman WebSocket belum dilakukan.
+Regresi persuratan pada pengembangan versi lulus 46 tes. Tes alur revisi mencakup QR historis, approval terpisah, pengajuan basi, validitas penerima setelah dikeluarkan dan ditambahkan kembali, batas scope serta kedaluwarsa credential, tautan inbox, ekspor batch, dan relasi prestasi. Pengujian browser, MySQL serentak, dan pengiriman WebSocket belum dilakukan.
+
+Regresi refinement lulus 24 tes dengan 215 asersi. Build Vite, Pint, dan `git diff --check` lulus.

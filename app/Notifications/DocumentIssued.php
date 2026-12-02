@@ -7,7 +7,11 @@ use Illuminate\Notifications\Notification;
 
 class DocumentIssued extends Notification
 {
-    public function __construct(private int $schoolId) {}
+    public function __construct(
+        private int $schoolId,
+        private string $title = 'Dokumen telah diterbitkan untuk Anda',
+        private ?string $managementCode = null,
+    ) {}
 
     /**
      * @return list<string>
@@ -18,13 +22,19 @@ class DocumentIssued extends Notification
     }
 
     /**
-     * @return array{title: string, school_id: int}
+     * @return array{title: string, school_id: int, management_code?: string}
      */
     public function toDatabase(User $notifiable): array
     {
-        return [
-            'title' => 'Dokumen telah diterbitkan untuk Anda',
+        $data = [
+            'title' => $this->title,
             'school_id' => $this->schoolId,
         ];
+
+        if ($this->managementCode !== null) {
+            $data['management_code'] = $this->managementCode;
+        }
+
+        return $data;
     }
 }

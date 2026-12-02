@@ -36,12 +36,13 @@ class ExternalDocumentRegistry
                 return $existing;
             }
 
-            $type = LetterType::query()->where('school_id', $schoolId)->where('is_active', true)->findOrFail($data['type_id']);
+            $type = $this->activeType($schoolId, (int) $data['type_id']);
             $field = LetterField::query()->where('school_id', $schoolId)->where('is_active', true)->findOrFail($data['field_id']);
 
             $document = new ReportVerification;
             $document->forceFill([
                 'school_id' => $schoolId,
+                'letter_type_id' => $type->id,
                 'document_batch_id' => $batchId,
                 'code' => $token,
                 'document_type' => 'external',
@@ -79,7 +80,7 @@ class ExternalDocumentRegistry
         return DB::transaction(function () use ($schoolId, $documentId, $status, $reason, $batchId): ReportVerification {
             School::query()->lockForUpdate()->findOrFail($schoolId);
             $document = ReportVerification::query()->where('school_id', $schoolId)
-                ->whereNotNull('registry_status')->lockForUpdate()->findOrFail($documentId);
+                ->whereNotNull('registry_status')->whereNull('revision_root_id')->lockForUpdate()->findOrFail($documentId);
             abort_unless($document->document_batch_id === $batchId, 409, 'Kelola dokumen ini melalui batch penerbitan.');
             $allowed = match ($document->registry_status) {
                 'draft' => ['reserved', 'issued', 'cancelled'],
@@ -105,7 +106,7 @@ class ExternalDocumentRegistry
         $previousStatus = $document->registry_status;
         if (in_array($status, ['reserved', 'issued'], true) && $document->external_number === null) {
             $metadata = $document->metadata;
-            $type ??= LetterType::query()->where('school_id', $document->school_id)->where('is_active', true)->findOrFail($metadata['type_id']);
+            $type ??= $this->activeType($document->school_id, (int) $metadata['type_id']);
             $field ??= LetterField::query()->where('school_id', $document->school_id)->where('is_active', true)->findOrFail($metadata['field_id']);
             $number = $this->numbers->nextOutgoing($document->school_id, Carbon::parse($metadata['document_date']), $type, $field, $metadata['administration_type']);
 
@@ -117,15 +118,20 @@ class ExternalDocumentRegistry
             $document->forceFill(['external_number' => $number, 'document_number' => $number]);
         }
 
+        if (in_array($status, ['reserved', 'issued'], true) && $document->snapshot_checksum === null) {
+            $document->forceFill(['snapshot_checksum' => $this->verification->contentChecksum([$document->document_number, $document->title, $document->metadata])]);
+        }
         if ($status === 'issued') {
             $document->forceFill([
                 'issued_at' => now(),
                 'issued_by' => auth()->id(),
-                'snapshot_checksum' => $this->verification->contentChecksum([$document->document_number, $document->title, $document->metadata]),
             ]);
         }
 
         $document->forceFill(['registry_status' => $status])->save();
+        if (in_array($status, ['reserved', 'issued'], true)) {
+            app(DocumentRecipientCode::class)->prepare($document);
+        }
         if ($status === 'issued') {
             $this->notifyRecipients($document);
         }
@@ -141,9 +147,9 @@ class ExternalDocumentRegistry
         return $document;
     }
 
-    private function notifyRecipients(ReportVerification $document): void
+    public function notifyRecipients(ReportVerification $document, ?array $recipients = null, ?string $title = null): void
     {
-        $identities = collect($document->metadata['recipients'] ?? [])
+        $identities = collect($recipients ?? $document->metadata['recipients'] ?? [])
             ->where('type', 'registered')->groupBy('identity_type');
         if ($identities->isEmpty()) {
             return;
@@ -162,7 +168,8 @@ class ExternalDocumentRegistry
                     ->where(fn (Builder $identity) => $identity->whereIn('id', $students)->orWhereIn('person_id', $people)))
                 ->orWhereHas('coach', fn (Builder $coach) => $coach->where('school_id', $schoolId)
                     ->where(fn (Builder $identity) => $identity->whereIn('id', $coaches)->orWhereIn('person_id', $people))))
-            ->eachById(fn (User $recipient) => $recipient->notify(new DocumentIssued($schoolId)), 100);
+            ->eachById(fn (User $recipient) => $recipient->notify($title === null
+                ? new DocumentIssued($schoolId) : new DocumentIssued($schoolId, $title)), 100);
     }
 
     private function schoolId(): int
@@ -172,5 +179,15 @@ class ExternalDocumentRegistry
         abort_unless($schoolId, 409, 'Pilih sekolah aktif terlebih dahulu.');
 
         return $schoolId;
+    }
+
+    private function activeType(int $schoolId, int $id): LetterType
+    {
+        $type = LetterType::query()->visibleTo($schoolId)->where('is_active', true)->lockForUpdate()->find($id);
+        if ($type === null) {
+            throw ValidationException::withMessages(['registry' => 'Jenis dokumen tidak aktif atau tidak tersedia untuk sekolah ini.']);
+        }
+
+        return $type;
     }
 }

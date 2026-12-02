@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\ActivityRegistration;
 use App\Models\Coach;
 use App\Models\DocumentBatch;
+use App\Models\ReportVerification;
 use App\Models\School;
 use App\Models\ScoutUnitMember;
 use App\Models\Student;
@@ -246,6 +247,12 @@ class BulkDocumentRegistry
         abort_unless(in_array($batch->status, ['reserved', 'issued'], true), 409);
         $documents = $batch->documents()->where('school_id', $schoolId)->where('registry_status', $batch->status)
             ->whereNull('revoked_at')->orderBy('id')->get();
+        if ($batch->status === 'issued') {
+            $latest = ReportVerification::query()->where('school_id', $schoolId)->where('revision_state', 'published')
+                ->whereIn('revision_root_id', $documents->modelKeys())->orderByDesc('revision')->get()
+                ->unique('revision_root_id')->keyBy('revision_root_id');
+            $documents = $documents->map(fn (ReportVerification $document) => $latest->get($document->id, $document));
+        }
         $this->audit->record(action: 'document.bulk.export_'.$format, subject: $batch, module: 'report_verification');
 
         $hasPng = extension_loaded('gd');
@@ -255,6 +262,7 @@ class BulkDocumentRegistry
         for ($index = 1; $index <= $signatoryCount; $index++) {
             array_push($rows[0], "signatory_{$index}_name", "signatory_{$index}_position");
         }
+        $rows[0][] = 'document_type';
         foreach ($documents as $document) {
             $metadata = $document->metadata;
             $row = [
@@ -265,7 +273,7 @@ class BulkDocumentRegistry
                 $batch->mode === 'collective' ? 'collective' : $metadata['recipients'][0]['type'],
                 $schoolName,
                 $document->title,
-                $metadata['award_category'] ?? '',
+                $metadata['award_category'] ?? $metadata['type_name'] ?? '',
                 $metadata['event_name'] ?? '',
                 $metadata['signatories'][0]['name'] ?? $metadata['signatory'] ?? '',
                 $metadata['signatories'][0]['position'] ?? $metadata['signatory_position'] ?? '',
@@ -276,6 +284,7 @@ class BulkDocumentRegistry
             for ($index = 0; $index < $signatoryCount; $index++) {
                 array_push($row, $metadata['signatories'][$index]['name'] ?? '', $metadata['signatories'][$index]['position'] ?? '');
             }
+            $row[] = $document->documentTypeLabel();
             $rows[] = $row;
         }
 
@@ -330,7 +339,39 @@ class BulkDocumentRegistry
         }, 'batch-'.$batch->id.'.'.$format, ['Content-Type' => $mimeType, 'Cache-Control' => 'private, no-store']);
     }
 
-    private function csv(array $rows): string
+    public function addIssuedRecipient(string $code, string $identity): ReportVerification
+    {
+        $schoolId = $this->schoolId();
+
+        return DB::transaction(function () use ($code, $identity, $schoolId): ReportVerification {
+            School::query()->lockForUpdate()->findOrFail($schoolId);
+            $document = ReportVerification::query()->where('school_id', $schoolId)
+                ->where('registry_status', 'issued')->where('code', $code)->firstOrFail();
+            $root = ReportVerification::query()->where('school_id', $schoolId)->lockForUpdate()
+                ->findOrFail($document->revision_root_id ?? $document->id);
+            abort_if($root->isRevoked(), 409);
+            $batch = DocumentBatch::query()->where('school_id', $schoolId)->where('status', 'issued')
+                ->where('mode', 'individual')->lockForUpdate()->findOrFail($root->document_batch_id);
+            $recipient = $this->recipients([$identity], '')[0];
+            $existing = DB::table('document_recipient_links')->join('report_verifications', 'report_verifications.id', '=', 'document_recipient_links.report_verification_id')
+                ->where('report_verifications.school_id', $schoolId)->where('document_batch_id', $batch->id)
+                ->where('identity_type', $recipient['identity_type'])->where('identity_id', $recipient['identity_id'])
+                ->value('report_verifications.id');
+            if ($existing !== null) {
+                return ReportVerification::query()->findOrFail($existing);
+            }
+            $current = app(RegistryDocumentRevision::class)->current($root);
+            $added = $this->registry->register([
+                ...$current->metadata, 'recipient' => $recipient['name'], 'recipients' => [$recipient],
+            ], 'issued', bin2hex(random_bytes(24)), $batch->id);
+            $this->audit->record(action: 'document.bulk.recipient_added', subject: $batch,
+                newValues: ['document_id' => $added->id], module: 'report_verification');
+
+            return $added;
+        }, 3);
+    }
+
+    public function csv(array $rows): string
     {
         $output = fopen('php://memory', 'w+b');
         fwrite($output, "\xEF\xBB\xBF");
@@ -348,7 +389,7 @@ class BulkDocumentRegistry
         return $contents;
     }
 
-    private function xlsx(array $rows): string
+    public function xlsx(array $rows): string
     {
         $output = fopen('php://memory', 'w+b');
         $workbook = new Spreadsheet;

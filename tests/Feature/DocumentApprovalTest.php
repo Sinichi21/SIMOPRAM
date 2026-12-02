@@ -110,6 +110,7 @@ test('external registry actions require management permission', function () {
 
     Livewire::test(Index::class)->assertDontSee('Registrasi dokumen')
         ->call('registerExternal', 'issued')->assertForbidden();
+    Livewire::test(Index::class)->call('addDocumentType', 'Jenis baru')->assertForbidden();
 });
 
 function principalForDocuments(School $school): User

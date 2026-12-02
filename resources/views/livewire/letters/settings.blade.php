@@ -114,9 +114,11 @@
     </form>
 
     <div class="grid gap-5 lg:grid-cols-2">
-        <div class="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 class="font-semibold">Jenis Surat</h2>
-            <div class="mt-3 space-y-2 text-sm">@foreach ($types as $type)<div class="flex gap-3"><span class="w-8 font-mono font-semibold">{{ $type->code }}</span><span>{{ $type->name }}</span></div>@endforeach</div>
+        <div id="jenis-dokumen" class="scroll-mt-4 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+            <h2 class="font-semibold">Master Jenis Dokumen</h2>
+            @can('document_types.view')
+                <flux:button class="mt-3" href="{{ route('letters.document-types') }}" wire:navigate>Buka master jenis dokumen</flux:button>
+            @endcan
         </div>
         <div class="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
             <h2 class="font-semibold">Bidang Surat</h2>

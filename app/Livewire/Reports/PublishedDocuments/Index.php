@@ -12,11 +12,13 @@ use App\Models\ReportVerification;
 use App\Models\ScoutGroup;
 use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
+use App\Models\Semester;
 use App\Services\BulkDocumentRegistry;
 use App\Services\DocumentApprovalService;
 use App\Services\DocumentSignatoryService;
 use App\Services\ExternalDocumentRegistry;
 use App\Services\LetterAdministrationBootstrapService;
+use App\Services\LetterTypeCatalog;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
@@ -39,6 +41,8 @@ class Index extends Component
 
     public array $registry = [];
 
+    public string $registrySemester = 'active';
+
     #[Locked]
     public ?string $registryToken = null;
 
@@ -50,10 +54,6 @@ class Index extends Component
     public string $bulkMode = 'individual';
 
     public string $bulkGroupName = '';
-
-    public string $bulkCategory = '';
-
-    public string $bulkEvent = '';
 
     public string $bulkExternalNames = '';
 
@@ -100,7 +100,7 @@ class Index extends Component
     {
         abort_unless(auth()->user()?->can('report_verifications.manage'), 403);
         $this->baseQuery();
-        $this->reset(['bulkStep', 'bulkMode', 'bulkGroupName', 'bulkCategory', 'bulkEvent', 'bulkExternalNames', 'bulkSearch',
+        $this->reset(['registrySemester', 'bulkStep', 'bulkMode', 'bulkGroupName', 'bulkExternalNames', 'bulkSearch',
             'bulkClassroom', 'bulkLevel', 'bulkUnit', 'bulkGroup', 'bulkActivity', 'bulkMembership', 'bulkMembershipStatus', 'bulkPersonIds', 'bulkPreview',
             'recipientTab', 'externalInput', 'signatories', 'signatorySearch', 'signatoryPreview']);
         $this->resetPage('recipientsPage');
@@ -119,6 +119,23 @@ class Index extends Component
     {
         $this->openRegistry($bootstrap);
         $this->bulkStep = 1;
+    }
+
+    public function addDocumentType(string $name, LetterTypeCatalog $catalog): void
+    {
+        abort_unless(auth()->user()?->can('report_verifications.manage'), 403);
+        $this->baseQuery();
+        abort_unless($this->showRegistryForm && $this->registryToken !== null && $this->bulkStep <= 1, 409);
+
+        $type = $catalog->add($name);
+        $this->registry['type_id'] = $type->id;
+        $this->resetErrorBag(['newDocumentType', 'registry.type_id']);
+    }
+
+    public function updatedRegistrySemester(): void
+    {
+        $this->registry['activity_id'] = null;
+        $this->resetErrorBag('registry.activity_id');
     }
 
     public function editSignatory(string $action, int $index = 0): void
@@ -276,8 +293,6 @@ class Index extends Component
             $this->validate([
                 'bulkMode' => ['required', Rule::in(['individual', 'collective'])],
                 'bulkGroupName' => ['required_if:bulkMode,collective', 'nullable', 'string', 'max:255'],
-                'bulkCategory' => ['required', 'string', 'max:255'],
-                'bulkEvent' => ['nullable', 'string', 'max:255'],
             ]);
             $this->bulkStep = 2;
         } elseif ($this->bulkStep === 2) {
@@ -301,12 +316,10 @@ class Index extends Component
         $validated = $this->validate([
             'bulkMode' => ['required', Rule::in(['individual', 'collective'])],
             'bulkGroupName' => ['required_if:bulkMode,collective', 'nullable', 'string', 'max:255'],
-            'bulkCategory' => ['required', 'string', 'max:255'],
-            'bulkEvent' => ['nullable', 'string', 'max:255'],
             'bulkExternalNames' => ['nullable', 'string', 'max:13000'],
         ]);
         $batch = $service->create(
-            [...$data, 'award_category' => $validated['bulkCategory'], 'event_name' => $validated['bulkEvent']],
+            $data,
             $validated['bulkMode'], $validated['bulkGroupName'], $this->bulkPersonIds,
             $validated['bulkExternalNames'], $this->registryToken, $status,
         );
@@ -391,9 +404,12 @@ class Index extends Component
 
     private function validateRegistry(bool $bulk): array
     {
+        $schoolId = app(SchoolContext::class)->id();
         $rules = [
             'registry.title' => ['required', 'string', 'max:255'],
-            'registry.type_id' => ['required', 'integer'],
+            'registry.type_id' => ['required', 'integer', Rule::exists(LetterType::class, 'id')->where('is_active', true)
+                ->where(fn (QueryBuilder $query): QueryBuilder => $query->where(fn (QueryBuilder $scope): QueryBuilder => $scope->where('school_id', $schoolId)->orWhereNull('school_id')))],
+            'registry.activity_id' => ['nullable', 'integer'],
             'registry.field_id' => ['required', 'integer'],
             'registry.administration_type' => ['required', Rule::enum(ScoutAdministrationType::class)],
             'registry.security_classification' => ['required', Rule::in(['Biasa', 'Terbatas', 'Rahasia'])],
@@ -411,7 +427,24 @@ class Index extends Component
             $rules['bulkExternalNames'] = ['nullable', 'string', 'max:13000'];
         }
 
-        return $this->validate($rules)['registry'];
+        $data = $this->validate($rules, [], ['registry.type_id' => 'jenis dokumen', 'registry.activity_id' => 'kegiatan'])['registry'];
+        if (filled($data['activity_id'] ?? null)) {
+            $activity = $this->registryActivityQuery($schoolId)->find($data['activity_id']);
+            if ($activity === null) {
+                throw ValidationException::withMessages(['registry.activity_id' => 'Pilih kegiatan dari semester sekolah aktif.']);
+            }
+
+            $data['activity_id'] = $activity->id;
+            $data['event_name'] = $activity->title;
+        }
+
+        return $data;
+    }
+
+    private function registryActivityQuery(int $schoolId): Builder
+    {
+        return Activity::query()->where('school_id', $schoolId)
+            ->whereHas('semester', fn (Builder $semester): Builder => $semester->where('school_id', $schoolId));
     }
 
     private function registrySignatories(string $issuer): array
@@ -533,7 +566,7 @@ class Index extends Component
         $schoolId = app(SchoolContext::class)->id();
         abort_unless($schoolId, 409, 'Pilih sekolah aktif terlebih dahulu.');
 
-        return ReportVerification::query()->where('school_id', $schoolId)
+        return ReportVerification::query()->where('school_id', $schoolId)->whereNull('revision_root_id')
             ->when(auth()->user()->system_role === 'principal', fn (Builder $query): Builder => $query->whereJsonContains('required_signatory_ids', auth()->id()));
     }
 
@@ -630,12 +663,13 @@ class Index extends Component
                     ->orWhere('snapshot_checksum', 'like', $term)
                     ->orWhere('document_number', 'like', $term)
                     ->orWhere('title', 'like', $term)
+                    ->orWhereDocumentMetadataMatches($term)
                     ->orWhereHas('issuer', fn ($issuer) => $issuer->where('name', 'like', $term));
             });
         }
 
         if ($this->documentType !== '') {
-            $query->where('document_type', $this->documentType);
+            $query->ofListedType($this->documentType);
         }
 
         if ($this->batchFilter !== null) {
@@ -653,11 +687,7 @@ class Index extends Component
         $this->applyStatusFilter($query);
 
         $documents = $query->orderByRaw('COALESCE(issued_at, created_at) DESC')->orderByDesc('id')->paginate(20);
-        $documentTypes = $this->baseQuery()
-            ->select('document_type')
-            ->distinct()
-            ->orderBy('document_type')
-            ->pluck('document_type');
+        $documentTypes = ReportVerification::listedTypeOptions($this->baseQuery());
         $showOptions = $this->showRegistryForm && auth()->user()->can('report_verifications.manage');
         $schoolId = app(SchoolContext::class)->id();
         $showRecipients = $showOptions && in_array($this->bulkStep, [0, 2], true);
@@ -670,7 +700,14 @@ class Index extends Component
             'documents' => $documents,
             'statistics' => $this->statistics(),
             'documentTypes' => $documentTypes,
-            'letterTypes' => $showOptions ? LetterType::query()->where('school_id', $schoolId)->where('is_active', true)->orderBy('sort_order')->get() : collect(),
+            'letterTypes' => $showOptions ? LetterType::query()->visibleTo($schoolId)->where('is_active', true)->orderBy('sort_order')->orderBy('name')->get() : collect(),
+            'registrySemesters' => $showOptions && $this->bulkStep <= 1
+                ? Semester::query()->where('school_id', $schoolId)->with('academicYear')->latest('start_date')->get() : collect(),
+            'registryActivities' => $showOptions ? $this->registryActivityQuery($schoolId)
+                ->when($this->registrySemester === 'active',
+                    fn (Builder $query): Builder => $query->whereHas('semester', fn (Builder $semester): Builder => $semester->where('is_active', true)),
+                    fn (Builder $query): Builder => $query->where('semester_id', (int) $this->registrySemester))
+                ->latest('start_at')->pluck('title', 'id') : collect(),
             'letterFields' => $showOptions ? LetterField::query()->where('school_id', $schoolId)->where('is_active', true)->orderBy('sort_order')->get() : collect(),
             'bulkCandidates' => $showRecipients && $this->recipientTab === 'registered' ? $this->bulkCandidatesQuery($bulkRegistry)->paginate(10, pageName: 'recipientsPage') : null,
             'bulkSelected' => $showRecipients ? $bulkRegistry->whereRecipientKeys($bulkRegistry->recipientCandidates(status: ''), $this->bulkPersonIds)->get() : collect(),

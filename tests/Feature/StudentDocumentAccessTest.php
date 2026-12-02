@@ -40,7 +40,12 @@ test('students see their issued registry documents without an archive and cannot
             'archived_at' => $code === 'd' ? now() : null,
             'file_path' => $code === 'd' ? 'test/collective.pdf' : null,
             'file_sha256' => $code === 'd' ? hash('sha256', 'collective') : null,
-            'metadata' => ['security_classification' => 'Biasa', 'recipients' => [['type' => 'registered'], ['type' => 'external']]],
+            'metadata' => [
+                'security_classification' => 'Biasa',
+                'type_name' => $code === 'a' ? 'Sertifikat Latihan' : null,
+                'award_category' => $code === 'd' ? 'Piagam Kegiatan' : null,
+                'recipients' => [['type' => 'registered'], ['type' => 'external']],
+            ],
         ])->save();
         DB::table('document_recipient_links')->insert([
             'report_verification_id' => $document->id,
@@ -56,7 +61,11 @@ test('students see their issued registry documents without an archive and cannot
         ->assertDontSee('Piagam siswa lain')
         ->assertDontSee('Piagam sekolah lain')
         ->assertDontSee('Unduh')
-        ->set('search', 'arsip')
+        ->set('search', 'Sertifikat Latihan')
+        ->assertSee('Piagam kolektif')
+        ->assertDontSee('Piagam arsip kolektif')
+        ->set('search', '')
+        ->set('documentType', 'external:Piagam Kegiatan')
         ->assertSee('Piagam arsip kolektif')
         ->assertDontSee('Piagam kolektif');
     expect(app(StudentDocumentAccessService::class)->mayDownloadArchive($document))->toBeFalse();
