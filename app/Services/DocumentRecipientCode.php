@@ -13,7 +13,12 @@ class DocumentRecipientCode
 
     public function prepare(ReportVerification $version): void
     {
-        DB::transaction(function () use ($version): void {
+        $identities = $this->identities($version);
+        if ($identities === []) {
+            return;
+        }
+
+        DB::transaction(function () use ($version, $identities): void {
             $root = ReportVerification::query()->where('school_id', $version->school_id)
                 ->lockForUpdate()->findOrFail($version->revision_root_id ?? $version->id);
             if ($root->isRevoked()) {
@@ -21,16 +26,34 @@ class DocumentRecipientCode
             }
             $known = DB::table('document_print_credentials')->where('report_verification_id', $root->id)
                 ->pluck('recipient_identity')->all();
-            foreach (array_diff($this->identities($version), $known) as $identity) {
-                $this->generate($root->id, $identity);
+            foreach (array_chunk(array_diff($identities, $known), 100) as $chunk) {
+                if (count($chunk) === 1) {
+                    $this->generate($root->id, $chunk[0]);
+
+                    continue;
+                }
+
+                $credentials = array_map(fn (string $identity): array => $this->credential($root->id, $identity), $chunk);
+                if (DB::table('document_print_credentials')->insertOrIgnore($credentials) < count($chunk)) {
+                    $inserted = DB::table('document_print_credentials')->where('report_verification_id', $root->id)
+                        ->whereIn('recipient_identity', $chunk)->pluck('recipient_identity')->all();
+                    foreach (array_diff($chunk, $inserted) as $identity) {
+                        $this->generate($root->id, $identity);
+                    }
+                }
             }
         }, 3);
     }
 
-    public function codes(ReportVerification $version): array
+    public function codes(ReportVerification $version, ?array $recipients = null): array
     {
+        $identities = $this->identities($version);
+        if ($recipients !== null) {
+            $identities = array_intersect($identities, $this->identities($version, $recipients));
+        }
+
         return DB::table('document_print_credentials')->where('report_verification_id', $version->revision_root_id ?? $version->id)
-            ->whereNull('revoked_at')->whereIn('recipient_identity', $this->identities($version))->pluck('encrypted_code', 'recipient_identity')
+            ->whereNull('revoked_at')->whereIn('recipient_identity', $identities)->pluck('encrypted_code', 'recipient_identity')
             ->map(fn (string $code) => Crypt::decryptString($code))->all();
     }
 
@@ -64,31 +87,37 @@ class DocumentRecipientCode
         }, 3);
     }
 
-    private function identities(ReportVerification $version): array
+    private function identities(ReportVerification $version, ?array $recipients = null): array
     {
-        return collect($version->metadata['recipients'] ?? [])->filter(fn (array $recipient) => isset($recipient['identity_type'], $recipient['identity_id']))
+        return collect($recipients ?? $version->metadata['recipients'] ?? [])->filter(fn (array $recipient) => isset($recipient['identity_type'], $recipient['identity_id']))
             ->map(fn (array $recipient) => $recipient['identity_type'].':'.$recipient['identity_id'])->unique()->all();
     }
 
     private function generate(int $root, string $identity): void
     {
         for ($attempt = 0; $attempt < 5; $attempt++) {
-            $code = '';
-            foreach (str_split(random_bytes(12)) as $byte) {
-                $code .= self::ALPHABET[ord($byte) & 31];
-            }
-            $inserted = DB::table('document_print_credentials')->insertOrIgnore([
-                'report_verification_id' => $root, 'recipient_identity' => $identity,
-                'lookup_digest' => $this->digest($root, $code),
-                'encrypted_code' => Crypt::encryptString(implode('-', str_split($code, 4))),
-                'created_at' => now(), 'updated_at' => now(),
-            ]);
+            $inserted = DB::table('document_print_credentials')->insertOrIgnore($this->credential($root, $identity));
             if ($inserted === 1) {
                 return;
             }
         }
 
         throw new RuntimeException('Kode verifikasi penerima tidak dapat diterbitkan.');
+    }
+
+    private function credential(int $root, string $identity): array
+    {
+        $code = '';
+        foreach (str_split(random_bytes(12)) as $byte) {
+            $code .= self::ALPHABET[ord($byte) & 31];
+        }
+
+        return [
+            'report_verification_id' => $root, 'recipient_identity' => $identity,
+            'lookup_digest' => $this->digest($root, $code),
+            'encrypted_code' => Crypt::encryptString(implode('-', str_split($code, 4))),
+            'created_at' => now(), 'updated_at' => now(),
+        ];
     }
 
     private function digest(int $root, string $code): string

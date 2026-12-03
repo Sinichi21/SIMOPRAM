@@ -256,6 +256,10 @@ Route::middleware([
         ->middleware('can:schools.manage')
         ->name('system-roles.index');
 
+    Route::view('/admin/pengaturan-sistem', 'settings.document-issuance')
+        ->middleware('can:schools.manage')
+        ->name('settings.document-issuance');
+
     /*
     |--------------------------------------------------------------------------
     | Tenant Routes
@@ -941,6 +945,11 @@ Route::middleware([
             ->name(
                 'reports.published-documents.show'
             );
+
+        Route::get('/persuratan/batch-dokumen/{batchId}/ekspor/{format}', [PublishedDocumentController::class, 'exportBatch'])
+            ->whereNumber('batchId')->whereIn('format', ['csv', 'xlsx', 'zip'])
+            ->middleware(['can:report_verifications.view', 'can:report_verifications.manage', 'can:reports.export'])
+            ->name('reports.published-documents.batch-export');
 
         Route::post('/persuratan/dokumen-terbit/{code}/arsip', [PublishedDocumentController::class, 'attach'])
             ->where('code', '[a-f0-9]{48}')

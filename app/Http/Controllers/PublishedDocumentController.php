@@ -15,11 +15,18 @@ use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class PublishedDocumentController extends Controller
 {
+    public function exportBatch(int $batchId, string $format, BulkDocumentRegistry $registry): StreamedResponse
+    {
+        return $registry->export($batchId, $format);
+    }
+
     public function show(Request $request, string $code, SchoolContext $schoolContext, ReportVerificationService $service, DocumentRecipientCode $codes): Response
     {
         abort_unless($request->user()?->can('report_verifications.view'), 403);
@@ -34,6 +41,15 @@ class PublishedDocumentController extends Controller
         $mayPrint = $request->user()->can('reports.export') && $request->user()->can('report_verifications.manage')
             && in_array($verification->registry_status, ['reserved', 'issued'], true);
 
+        $search = $request->string('recipientSearch')->trim()->substr(0, 255)->toString();
+        $roster = collect($verification->metadata['recipients'] ?? [])
+            ->filter(fn (array $recipient): bool => str_contains(mb_strtolower($recipient['name']), mb_strtolower($search)));
+        $page = max(1, min($request->integer('recipientPage', 1), (int) ceil($roster->count() / 25)));
+        $recipientPage = new LengthAwarePaginator($roster->forPage($page, 25), $roster->count(), 25, $page, [
+            'path' => $request->url(), 'pageName' => 'recipientPage',
+        ]);
+        $recipientPage->appends(['tab' => 'recipients', 'recipientSearch' => $search]);
+
         return response()->view('reports.published-document-show', [
             'verification' => $verification,
             'publicUrl' => $service->publicUrl($verification),
@@ -41,7 +57,9 @@ class PublishedDocumentController extends Controller
             'qrPng' => $hasPublicCode && extension_loaded('gd') ? $service->qrDataUri($verification, 'png') : null,
             'status' => $verification->publicStatus(),
             'mayPrint' => $mayPrint,
-            'printCodes' => $mayPrint ? $codes->codes($verification) : [],
+            'printCodes' => $mayPrint ? $codes->codes($verification, $recipientPage->items()) : [],
+            'recipientPage' => $recipientPage,
+            'recipientSearch' => $search,
             'versions' => $revisionRoot->registry_status === 'issued'
                 ? app(RegistryDocumentRevision::class)->versions($revisionRoot)
                     ->when(! $request->user()->can('report_verifications.manage'), fn ($query) => $query->where('registry_status', 'issued'))
@@ -67,9 +85,10 @@ class PublishedDocumentController extends Controller
             'recipient_verification_code', 'verification_url', 'qr_filename', 'document_title', 'award_category', 'event_name',
             'signatory_name', 'signatory_position', 'school_name', 'document_type']];
         $metadata = $document->metadata;
+        $excluded = array_fill_keys($document->revision_exclusions ?? [], true);
         foreach ($metadata['recipients'] ?? [] as $recipient) {
             $identity = ($recipient['identity_type'] ?? '').':'.($recipient['identity_id'] ?? '');
-            if (! isset($credentials[$identity]) || $document->recipientValidity($identity) !== 'valid') {
+            if (! isset($credentials[$identity]) || $document->revision_validity === 'invalid' || isset($excluded[$identity])) {
                 continue;
             }
             $rows[] = [$recipient['name'], $recipient['type'], $document->document_number, $metadata['document_date'] ?? null, $document->revision ?? 1,

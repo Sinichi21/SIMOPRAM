@@ -89,14 +89,17 @@
     @endif
     <flux:error name="bulkPersonIds" />
     <flux:error name="bulkExternalNames" />
+    <flux:error name="externalInput" />
     <div class="border-t border-zinc-200 pt-3 dark:border-zinc-700">
-        @php($selectedCount = $bulkSelected->count() + count($externalSelected) + (filled($registry['organization'] ?? null) ? 1 : 0))
         <div class="flex items-center justify-between gap-2">
             <flux:heading>Penerima terpilih ({{ $selectedCount }})</flux:heading>
             @if ($selectedCount)
                 <flux:button type="button" size="sm" variant="ghost" wire:click="clearRecipients">Hapus semua</flux:button>
             @endif
         </div>
+        <p class="text-sm text-zinc-600 dark:text-zinc-400" role="status">
+            {{ $bulkStep === 0 || $bulkMode === 'collective' ? 'Kolektif' : 'Perorangan' }} · {{ number_format($selectedCount, 0, ',', '.') }} dari {{ number_format($recipientLimit, 0, ',', '.') }} penerima
+        </p>
         @if ($selectedCount === 0)
             <p class="mt-2 text-sm text-zinc-500">Belum ada penerima yang dipilih.</p>
         @endif
@@ -118,6 +121,15 @@
                 <li class="py-2 text-sm">{{ $registry['organization'] }} · Organisasi</li>
             @endif
         </ul>
-        <p class="mt-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-950">{{ $bulkSelected->where('membership', 'student')->count() }} peserta didik · {{ $bulkSelected->where('membership', 'coach')->count() }} pembina · {{ count($externalSelected) }} eksternal @if (filled($registry['organization'] ?? null)) · 1 organisasi @endif</p>
+        @if ($selectedLastPage > 1)
+            <nav aria-label="Halaman penerima terpilih" class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <span class="text-sm text-zinc-500">Halaman {{ $selectedPage }} dari {{ $selectedLastPage }}</span>
+                <div class="flex gap-2">
+                    <flux:button type="button" size="sm" wire:click="setPage({{ $selectedPage - 1 }}, 'selectedRecipientsPage')" :disabled="$selectedPage === 1">Sebelumnya</flux:button>
+                    <flux:button type="button" size="sm" wire:click="setPage({{ $selectedPage + 1 }}, 'selectedRecipientsPage')" :disabled="$selectedPage === $selectedLastPage">Berikutnya</flux:button>
+                </div>
+            </nav>
+        @endif
+        <p class="mt-2 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-950">{{ $selectedMembershipCounts->get('student', 0) }} peserta didik · {{ $selectedMembershipCounts->get('coach', 0) }} pembina · {{ $selectedExternalCount }} eksternal @if (filled($registry['organization'] ?? null)) · 1 organisasi @endif</p>
     </div>
 </div>

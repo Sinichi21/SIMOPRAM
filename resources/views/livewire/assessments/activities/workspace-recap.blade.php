@@ -192,7 +192,7 @@
                                 <td>{{ $award['conflict'] ? 'Perlu penetapan' : (collect($award['winners'])->pluck('name')->implode(', ') ?: 'Belum ditetapkan') }}</td>
                                 <td>
                                     @if ($recap?->snapshot && ((! $global && auth()->user()->can('report_verifications.manage')) || ($global && $activity->organizer_school_id)))
-                                        @if ($preview['mode'] === 'individual' && count($award['winners']) > 1 && count($award['winners']) <= \App\Services\BulkDocumentRegistry::MAX_RECIPIENTS)
+                                        @if ($preview['mode'] === 'individual' && count($award['winners']) > 1 && count($award['winners']) <= $awardIssuanceLimit)
                                             <flux:button size="sm" :href="route('reports.published-documents.index', ['assessmentRecap' => $recap->id, 'award' => $index, 'winner' => 'all'])">Buat piagam semua penerima</flux:button>
                                         @endif
                                         @foreach ($award['winners'] as $winner)

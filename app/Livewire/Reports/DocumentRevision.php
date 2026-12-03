@@ -8,10 +8,12 @@ use App\Models\ScoutGroup;
 use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
 use App\Services\BulkDocumentRegistry;
+use App\Services\DocumentIssuanceLimits;
 use App\Services\RegistryDocumentRevision;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
@@ -70,8 +72,7 @@ class DocumentRevision extends Component
 
     public function review(): void
     {
-        $this->document();
-        $this->validateChanges();
+        $this->validateChanges($this->document());
         $this->reviewed = true;
     }
 
@@ -92,15 +93,21 @@ class DocumentRevision extends Component
         $registered = $this->registered($document);
         if ($this->mode === 'add') {
             $query = $this->candidateQuery($registry, $registered);
-            $matches = ($pageOnly ? $query->forPage($this->getPage(), 10) : $query->limit(101))->get()
+            $limit = app(DocumentIssuanceLimits::class)->limit('collective');
+            $available = $this->availableAdditions($document, $limit);
+            if (! $pageOnly && $query->count() > $available) {
+                throw ValidationException::withMessages(['added' => 'Persempit filter. Tersedia '.$available.' tempat penerima.']);
+            }
+            $matches = ($pageOnly ? $query->forPage($this->getPage(), 10) : $query->limit($available + 1))->get(['identity_type', 'identity_id'])
                 ->map(fn (object $recipient) => $recipient->identity_type.':'.$recipient->identity_id)->all();
             $selected = array_values(array_unique([...$this->added, ...$matches]));
-            if (count($selected) > 100) {
-                throw ValidationException::withMessages(['added' => 'Persempit filter. Maksimal 100 anggota dapat dipilih.']);
+            if (count($selected) > $available) {
+                throw ValidationException::withMessages(['added' => 'Persempit filter. Tersedia '.$available.' tempat penerima.']);
             }
             $this->added = $selected;
         } elseif ($this->mode === 'remove') {
-            $matches = $this->filteredSnapshot($registered)->keys()->all();
+            $filtered = $this->filteredSnapshot($registered);
+            $matches = ($pageOnly ? $filtered->forPage($this->getPage(), 10) : $filtered)->keys()->all();
             $this->removed = array_values(array_unique([...$this->removed, ...$matches]));
         }
         $this->reviewed = false;
@@ -109,8 +116,7 @@ class DocumentRevision extends Component
     public function submit(RegistryDocumentRevision $service): void
     {
         abort_unless($this->reviewed, 422);
-        $this->document();
-        $data = $this->validateChanges();
+        $data = $this->validateChanges($this->document());
         $revision = $service->proposeChanges($this->code, $data['added'], $data['removed'],
             array_filter($data['corrected'], fn (?string $name) => filled($name)), filled($data['newTitle']) ? $data['newTitle'] : null,
             $data['reason'], $data['summary']);
@@ -118,15 +124,30 @@ class DocumentRevision extends Component
         $this->redirectRoute('reports.published-documents.show', ['code' => $revision->code]);
     }
 
-    private function validateChanges(): array
+    private function validateChanges(ReportVerification $document): array
     {
-        return $this->validate([
-            'added' => ['array', 'max:100'], 'added.*' => ['string', 'regex:/^(person|student|coach):[1-9][0-9]*$/D'],
-            'removed' => ['array', 'max:100'], 'removed.*' => ['string', 'regex:/^(person|student|coach):[1-9][0-9]*$/D'],
-            'corrected' => ['array', 'max:100'], 'corrected.*' => ['nullable', 'string', 'max:255'],
+        $limit = app(DocumentIssuanceLimits::class)->limit('collective');
+        $registeredCount = $this->registered($document)->count();
+        $data = $this->validate([
+            'added' => ['array', 'max:'.$limit], 'added.*' => ['string', 'regex:/^(person|student|coach):[1-9][0-9]*$/D'],
+            'removed' => ['array', 'max:'.$registeredCount], 'removed.*' => ['string', 'regex:/^(person|student|coach):[1-9][0-9]*$/D'],
+            'corrected' => ['array', 'max:'.$registeredCount], 'corrected.*' => ['nullable', 'string', 'max:255'],
             'newTitle' => ['nullable', 'string', 'max:255'], 'reason' => ['required', 'string', 'min:5', 'max:2000'],
             'summary' => ['required', 'string', 'min:5', 'max:255'],
         ]);
+
+        if (count(array_unique($data['added'])) > $this->availableAdditions($document, $limit)) {
+            throw ValidationException::withMessages(['added' => 'Daftar penerima akhir melebihi batas '.$limit.' orang.']);
+        }
+
+        return $data;
+    }
+
+    private function availableAdditions(ReportVerification $document, int $limit): int
+    {
+        $removedCount = count(array_intersect(array_unique($this->removed), $this->registered($document)->keys()->all()));
+
+        return max(0, $limit - count($document->metadata['recipients'] ?? []) + $removedCount);
     }
 
     private function document(): ReportVerification
@@ -151,9 +172,9 @@ class DocumentRevision extends Component
         $query = $registry->recipientCandidates(search: $this->search, classroomId: (int) $this->classroom ?: null,
             levelId: (int) $this->level ?: null, unitId: (int) $this->unit ?: null, groupId: (int) $this->group ?: null,
             membership: $this->membership);
-        foreach ($registered as $recipient) {
-            $query->whereNot(fn (Builder $candidate) => $candidate->where('identity_type', $recipient['identity_type'])
-                ->where('identity_id', $recipient['identity_id']));
+        foreach ($registered->groupBy('identity_type') as $type => $recipients) {
+            $query->where(fn (Builder $candidate) => $candidate->where('identity_type', '<>', $type)
+                ->orWhereIntegerNotInRaw('identity_id', $recipients->pluck('identity_id')->all()));
         }
 
         return $query;
@@ -177,6 +198,8 @@ class DocumentRevision extends Component
         $showAdd = $collective && $this->mode === 'add' && ! $this->reviewed;
         $candidates = $showAdd ? $this->candidateQuery($registry, $registered)->paginate(10) : null;
         $filtered = $this->filteredSnapshot($registered);
+        $filtered = new LengthAwarePaginator($filtered->forPage($this->getPage(), 10), $filtered->count(), 10, $this->getPage());
+        $recipientLimit = app(DocumentIssuanceLimits::class)->limit('collective');
         $addedNames = $this->reviewed && $this->added !== [] ? $registry->recipients($this->added, '') : [];
         $filters = $showAdd ? [
             'classroom' => ['Kelas', Classroom::query()->where('school_id', $document->school_id)->where('is_active', true)->orderBy('name')->pluck('name', 'id')],
@@ -185,7 +208,7 @@ class DocumentRevision extends Component
             'membership' => ['Jenis anggota', ['student' => 'Siswa', 'coach' => 'Pembina']],
         ] : [];
 
-        return view('livewire.reports.document-revision', compact('document', 'snapshot', 'registered', 'collective', 'levels', 'candidates', 'filtered', 'addedNames', 'filters'))
+        return view('livewire.reports.document-revision', compact('document', 'snapshot', 'registered', 'collective', 'levels', 'candidates', 'filtered', 'addedNames', 'filters', 'recipientLimit'))
             ->layout('layouts.app', ['title' => 'Revisi Dokumen']);
     }
 }

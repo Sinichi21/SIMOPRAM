@@ -24,12 +24,11 @@ use ZipArchive;
 
 class BulkDocumentRegistry
 {
-    public const MAX_RECIPIENTS = 100;
-
     public function __construct(
         private ExternalDocumentRegistry $registry,
         private AssessmentAuditService $audit,
         private ReportVerificationService $verification,
+        private DocumentIssuanceLimits $limits,
     ) {}
 
     public function recipientCandidates(string $search = '', ?int $classroomId = null, ?int $levelId = null, ?int $unitId = null, ?int $groupId = null, string $membership = '', string $status = 'active', ?int $activityId = null): QueryBuilder
@@ -100,12 +99,17 @@ class BulkDocumentRegistry
 
     public function whereRecipientKeys(QueryBuilder $query, array $keys): QueryBuilder
     {
-        return $query->where(function (QueryBuilder $query) use ($keys): void {
+        $idsByType = [];
+        foreach ($keys as $key) {
+            if (preg_match('/^(person|student|coach):([1-9][0-9]*)$/D', $key, $parts) === 1) {
+                $idsByType[$parts[1]][] = (int) $parts[2];
+            }
+        }
+
+        return $query->where(function (QueryBuilder $query) use ($idsByType): void {
             $query->whereRaw('1 = 0');
-            foreach ($keys as $key) {
-                if (preg_match('/^(person|student|coach):([1-9][0-9]*)$/D', $key, $parts) === 1) {
-                    $query->orWhere(fn (QueryBuilder $identity) => $identity->where('identity_type', $parts[1])->where('identity_id', (int) $parts[2]));
-                }
+            foreach ($idsByType as $type => $ids) {
+                $query->orWhere(fn (QueryBuilder $identity) => $identity->where('identity_type', $type)->whereIntegerInRaw('identity_id', $ids));
             }
         });
     }
@@ -123,10 +127,25 @@ class BulkDocumentRegistry
                 ->when($groupId, fn (Builder $units) => $units->where('scout_group_id', $groupId)))));
     }
 
-    /** @param list<int|string> $personIds */
-    public function recipients(array $personIds, string $externalNames): array
+    /** @return list<string> */
+    public function externalNames(string $names): array
     {
+        return collect(preg_split('/\R/u', $names) ?: [])
+            ->map(fn (string $name): string => trim($name))
+            ->filter(fn (string $name): bool => $name !== '')
+            ->unique(fn (string $name): string => mb_strtolower($name))
+            ->values()->all();
+    }
+
+    /** @param list<int|string> $personIds */
+    public function recipients(array $personIds, string $externalNames, string $mode = 'collective', int $otherRecipients = 0): array
+    {
+        if (mb_strlen($externalNames) > DocumentIssuanceLimits::MAX_EXTERNAL_INPUT) {
+            throw ValidationException::withMessages(['bulkExternalNames' => 'Daftar nama penerima eksternal terlalu panjang.']);
+        }
         $keys = array_unique(array_map(fn (int|string $id): string => is_numeric($id) ? 'person:'.$id : $id, $personIds));
+        $names = $this->externalNames($externalNames);
+        $this->assertRecipientLimit(count($keys) + count($names) + $otherRecipients, $mode);
         $people = $this->whereRecipientKeys($this->recipientCandidates(status: ''), $keys)->get();
         if ($people->count() !== count($keys)) {
             throw ValidationException::withMessages(['bulkPersonIds' => 'Penerima tidak ditemukan atau tidak dapat diakses.']);
@@ -144,21 +163,26 @@ class BulkDocumentRegistry
             'unit_name' => $person->unit_name,
             'type' => 'registered',
         ]);
-        $external = collect(preg_split('/\R/u', $externalNames) ?: [])
-            ->map(fn (string $name): string => trim($name))
-            ->filter(fn (string $name): bool => $name !== '')
-            ->unique(fn (string $name): string => mb_strtolower($name))
+        $external = collect($names)
             ->map(fn (string $name): array => ['person_id' => null, 'name' => $name, 'type' => 'external']);
         $recipients = $registered->concat($external);
 
         if ($recipients->isEmpty()) {
             throw ValidationException::withMessages(['bulkExternalNames' => 'Silakan pilih minimal satu penerima.']);
         }
-        if ($recipients->count() > self::MAX_RECIPIENTS || $recipients->contains(fn (array $item): bool => mb_strlen($item['name']) > 255)) {
-            throw ValidationException::withMessages(['bulkExternalNames' => 'Pilih 1–'.self::MAX_RECIPIENTS.' penerima. Setiap nama maksimal 255 karakter.']);
+        if ($recipients->contains(fn (array $item): bool => mb_strlen($item['name']) > DocumentIssuanceLimits::MAX_NAME_LENGTH)) {
+            throw ValidationException::withMessages(['bulkExternalNames' => 'Setiap nama penerima maksimal 255 karakter.']);
         }
 
         return $recipients->values()->all();
+    }
+
+    public function assertRecipientLimit(int $count, string $mode): void
+    {
+        $limit = $this->limits->limit($mode);
+        if ($count > $limit) {
+            throw ValidationException::withMessages(['bulkExternalNames' => 'Daftar penerima melebihi batas '.$limit.' orang.']);
+        }
     }
 
     public function create(array $data, string $mode, ?string $groupName, array $personIds, string $externalNames, string $token, string $status): DocumentBatch
@@ -171,6 +195,8 @@ class BulkDocumentRegistry
             School::query()->lockForUpdate()->findOrFail($schoolId);
             $existing = DocumentBatch::query()->where('school_id', $schoolId)->where('code', $token)->first();
             if ($existing) {
+                abort_unless((int) $existing->created_by === (int) auth()->id() && $existing->mode === $mode, 409);
+
                 return $existing;
             }
 
@@ -181,7 +207,7 @@ class BulkDocumentRegistry
                 }
             }
 
-            $recipients = $this->recipients($personIds, $externalNames);
+            $recipients = $this->recipients($personIds, $externalNames, $mode);
             $batch = DocumentBatch::query()->create([
                 'school_id' => $schoolId,
                 'created_by' => auth()->id(),
@@ -191,14 +217,17 @@ class BulkDocumentRegistry
                 'status' => $status,
             ]);
 
-            $documents = $mode === 'collective' ? [$recipients] : array_map(fn (array $recipient): array => [$recipient], $recipients);
-            foreach ($documents as $members) {
+            if ($mode === 'collective') {
                 $this->registry->register([
                     ...$data,
-                    'recipient' => $mode === 'collective' ? $groupName : $members[0]['name'],
+                    'recipient' => $groupName,
                     'recipient_mode' => $mode,
-                    'recipients' => $members,
+                    'recipients' => $recipients,
                 ], $status, bin2hex(random_bytes(24)), $batch->id);
+            } else {
+                foreach (array_chunk($recipients, $this->limits->values()['chunk_size']) as $chunk) {
+                    $this->registry->registerIndividualChunk($batch, $data, $chunk);
+                }
             }
 
             $this->record($batch);
@@ -225,11 +254,11 @@ class BulkDocumentRegistry
                 default => [],
             };
             abort_unless(in_array($status, $allowed, true), 409);
-            $documentIds = $batch->documents()->where('school_id', $schoolId)->orderBy('id')->pluck('id');
-            abort_if($documentIds->isEmpty(), 409, 'Batch belum memiliki dokumen.');
+            $documents = $batch->documents()->where('school_id', $schoolId);
+            abort_unless((clone $documents)->exists(), 409, 'Batch belum memiliki dokumen.');
 
-            foreach ($documentIds as $documentId) {
-                $this->registry->transition($documentId, $status, $reason, $batch->id);
+            foreach ($documents->select('id')->lazyById($this->limits->values()['chunk_size']) as $document) {
+                $this->registry->transition($document->id, $status, $reason, $batch->id);
             }
 
             $batch->update(['status' => $status]);
@@ -359,7 +388,7 @@ class BulkDocumentRegistry
             abort_if($root->isRevoked(), 409);
             $batch = DocumentBatch::query()->where('school_id', $schoolId)->where('status', 'issued')
                 ->where('mode', 'individual')->lockForUpdate()->findOrFail($root->document_batch_id);
-            $recipient = $this->recipients([$identity], '')[0];
+            $recipient = $this->recipients([$identity], '', 'individual')[0];
             $existing = DB::table('document_recipient_links')->join('report_verifications', 'report_verifications.id', '=', 'document_recipient_links.report_verification_id')
                 ->where('report_verifications.school_id', $schoolId)->where('document_batch_id', $batch->id)
                 ->where('identity_type', $recipient['identity_type'])->where('identity_id', $recipient['identity_id'])
@@ -367,6 +396,7 @@ class BulkDocumentRegistry
             if ($existing !== null) {
                 return ReportVerification::query()->findOrFail($existing);
             }
+            $this->assertRecipientLimit($batch->documents()->where('school_id', $schoolId)->count() + 1, 'individual');
             $current = app(RegistryDocumentRevision::class)->current($root);
             $added = $this->registry->register([
                 ...$current->metadata, 'recipient' => $recipient['name'], 'recipients' => [$recipient],

@@ -14,12 +14,16 @@
             @if ($activityTitle = $registryActivities->get($registry['activity_id'] ?? null))
                 <p>Kegiatan {{ $activityTitle }}</p>
             @endif
-            <p>{{ count($bulkPreview) }} penerima · {{ $bulkMode === 'collective' ? '1 dokumen kolektif untuk '.$bulkGroupName : count($bulkPreview).' dokumen perorangan' }}</p>
+            <p>{{ $bulkPreviewCount }} penerima · {{ $bulkMode === 'collective' ? '1 dokumen kolektif untuk '.$bulkGroupName : $bulkPreviewCount.' dokumen perorangan' }}</p>
+            <p class="text-zinc-500">Batas mode {{ $bulkMode === 'collective' ? 'kolektif' : 'perorangan' }} {{ number_format($recipientLimit, 0, ',', '.') }} penerima.</p>
             @foreach ($signatoryPreview as $signatory)
                 <p>{{ $signatory['name'] }} · {{ $signatory['position'] }}</p>
             @endforeach
             <p class="text-zinc-500">Nomor dialokasikan sesuai pengaturan Persuratan saat reservasi atau penerbitan.</p>
         </div>
+        @if ($bulkPreviewCount > count($bulkPreview))
+            <p class="text-sm text-zinc-500">Pratinjau menampilkan {{ count($bulkPreview) }} dari {{ $bulkPreviewCount }} penerima. Kembali ke pemilihan untuk melihat semua penerima.</p>
+        @endif
         <div class="max-h-64 overflow-auto">
             <table class="w-full text-left text-sm">
                 <thead><tr><th class="p-2">Nama</th><th class="p-2">Jenis penerima</th><th class="p-2">Golongan / kelas / satuan</th></tr></thead>

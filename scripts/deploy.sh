@@ -44,6 +44,14 @@ NEXT_LINK="$APP_DIR/.current-$RELEASE_ID"
 PREVIOUS_RELEASE=""
 MAINTENANCE=0
 ACTIVATED=0
+STAGE="Prepare release"
+
+run_stage() {
+  STAGE="$1"
+  shift
+  echo "[$RELEASE_ID] $STAGE"
+  "$@"
+}
 
 if [[ -e "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
   echo "$CURRENT_LINK must be a symlink, not a directory."
@@ -68,19 +76,29 @@ rollback() {
 
   trap - ERR INT TERM EXIT
 
-  echo "Deployment failed; restoring the previous application release. Database migrations are not reversed."
+  echo "[$RELEASE_ID] Failed during $STAGE (exit $status). Database migrations are not reversed." >&2
 
   if [[ "$ACTIVATED" == 1 ]]; then
     if [[ -n "$PREVIOUS_RELEASE" ]]; then
-      ln -sfn "$PREVIOUS_RELEASE" "$NEXT_LINK"
-      mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
+      if ln -sfn "$PREVIOUS_RELEASE" "$NEXT_LINK" && mv -Tf "$NEXT_LINK" "$CURRENT_LINK"; then
+        echo "[$RELEASE_ID] Application rollback restored $PREVIOUS_RELEASE."
+      else
+        echo "[$RELEASE_ID] Application rollback failed to restore $PREVIOUS_RELEASE." >&2
+      fi
     else
       rm -f "$CURRENT_LINK"
+      echo "[$RELEASE_ID] Application rollback removed the first release link."
     fi
+  else
+    echo "[$RELEASE_ID] Release was never activated; current application link is intact."
   fi
 
   if [[ "$MAINTENANCE" == 1 ]]; then
-    (cd "${PREVIOUS_RELEASE:-$RELEASE_DIR}" && php artisan up) || true
+    if (cd "${PREVIOUS_RELEASE:-$RELEASE_DIR}" && php artisan up --no-interaction); then
+      echo "[$RELEASE_ID] Maintenance mode cleared."
+    else
+      echo "[$RELEASE_ID] Failed to clear maintenance mode during rollback." >&2
+    fi
   fi
 
   rm -f "$NEXT_LINK"
@@ -106,7 +124,6 @@ mkdir -p \
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
-  "$SHARED_DIR/storage/framework/views" \
   "$SHARED_DIR/storage/logs"
 
 # Fail before maintenance/migrations if the deployment user cannot write to
@@ -167,29 +184,41 @@ tar -xzf "$ARCHIVE" -C "$RELEASE_DIR"
 ln -s "$SHARED_DIR/storage" "$RELEASE_DIR/storage"
 ln -s "$SHARED_DIR/.env" "$RELEASE_DIR/.env"
 
-mkdir -p "$RELEASE_DIR/bootstrap/cache"
+mkdir -p "$RELEASE_DIR/bootstrap/cache/views"
 chmod -R ug+rwX "$RELEASE_DIR/bootstrap/cache"
+export VIEW_COMPILED_PATH="$RELEASE_DIR/bootstrap/cache/views"
 
 cd "$RELEASE_DIR"
 
-composer check-platform-reqs --no-dev
-php artisan package:discover --no-interaction
+run_stage "Check PHP platform requirements" composer check-platform-reqs --no-dev
+php -r 'printf("PHP %s | PCRE %s | JIT %s\n", PHP_VERSION, PCRE_VERSION, ini_get("pcre.jit") ? "on" : "off");'
+run_stage "Discover packages" php artisan package:discover --no-interaction
+run_stage "Cache configuration" php artisan config:cache --no-interaction
+run_stage "Cache routes" php artisan route:cache --no-interaction
+run_stage "Compile Blade views" php artisan view:cache -vvv --no-interaction || {
+  status=$?
+  php -d zend.exception_ignore_args=0 artisan view:diagnose --no-interaction || true
+  exit "$status"
+}
+run_stage "Link persistent uploads" php artisan storage:link --no-interaction
+
+if [[ "${PREFLIGHT_ONLY:-0}" == 1 ]]; then
+  echo "[$RELEASE_ID] Preflight completed in $RELEASE_DIR."
+  exit 0
+fi
 
 # -----------------------------------------------------------------------------
-# Maintenance window + database/cache preparation.
+# Maintenance window + database preparation.
 # -----------------------------------------------------------------------------
 MAINTENANCE=1
-php artisan down --retry=60 --no-interaction
-php artisan migrate --force --no-interaction
-php artisan config:cache --no-interaction
-php artisan route:cache --no-interaction
-php artisan view:cache --no-interaction
-php artisan storage:link --no-interaction
+run_stage "Enter maintenance mode" php artisan down --retry=60 --no-interaction
+run_stage "Run database migrations" php artisan migrate --force --no-interaction
 
 # -----------------------------------------------------------------------------
 # Atomic release activation.
 # -----------------------------------------------------------------------------
-echo "Activating release"
+STAGE="Activate release"
+echo "[$RELEASE_ID] $STAGE"
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
 mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
 ACTIVATED=1
@@ -205,8 +234,8 @@ if [[ "$CURRENT_STORAGE" != "$SHARED_STORAGE" ]]; then
   exit 1
 fi
 
-php artisan queue:restart --no-interaction
-php artisan up --no-interaction
+run_stage "Restart queue workers" php artisan queue:restart --no-interaction
+run_stage "Leave maintenance mode" php artisan up --no-interaction
 MAINTENANCE=0
 
 trap - ERR INT TERM EXIT

@@ -114,6 +114,7 @@ final class ModuleWorkspace
                     self::link('Permohonan Sekolah', 'school-registrations.index', 'schools.manage', scope: 'global'),
                     self::link('Log Aktivitas', 'activity-logs.index', 'activity-logs.view', ['activity-logs.*'], scope: 'global', superAdmin: true),
                     self::link('Role & Permission Bawaan', 'system-roles.index', 'schools.manage', ['system-roles.*'], scope: 'global'),
+                    self::link('Pengaturan Sistem', 'settings.document-issuance', null, scope: 'global', superAdmin: true),
                     self::link('Integrasi Pesan', 'settings.messaging', 'messaging.manage', scope: 'global'),
                     self::link('Landing Page', 'settings.landing-content', 'landing.manage', scope: 'global'),
                     self::link('Gabung Profil', 'admin.people.merge', null, scope: 'global', superAdmin: true),
