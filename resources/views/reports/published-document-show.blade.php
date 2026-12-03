@@ -20,7 +20,7 @@
             $mayLinkAchievement = auth()->user()->can('gudep.manage') || auth()->user()->can('gudep.development.manage');
         @endphp
 
-        <div class="mx-auto max-w-5xl space-y-4" x-data="{ tab: '{{ $verification->revision_state === 'pending_approval' ? 'versions' : 'information' }}' }">
+        <div class="mx-auto max-w-5xl space-y-4" x-data="{ tab: '{{ request('tab') === 'recipients' ? 'recipients' : ($verification->revision_state === 'pending_approval' ? 'versions' : 'information') }}' }">
             <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                 <div>
                     <a href="{{ route('reports.published-documents.index') }}" wire:navigate class="text-sm text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100">← Kembali ke Dokumen Terbit</a>
@@ -98,13 +98,17 @@
                 @endforeach
             </nav>
 
-            <section x-show="tab === 'recipients'" x-cloak x-data="{ search: '', codeIdentity: '', codeName: '' }" class="space-y-3">
-                <flux:input x-model="search" type="search" label="Cari penerima pada versi ini" placeholder="Cari nama penerima…" />
+            <section x-show="tab === 'recipients'" x-cloak x-data="{ codeIdentity: '', codeName: '' }" class="space-y-3">
+                <form method="GET" class="flex items-end gap-2">
+                    <input type="hidden" name="tab" value="recipients">
+                    <flux:input type="search" name="recipientSearch" :value="$recipientSearch" label="Cari penerima pada versi ini" maxlength="255" />
+                    <flux:button type="submit">Cari</flux:button>
+                </form>
                 @if ($mayPrint && ! $verification->isRevoked())
                     <div class="flex flex-wrap gap-2">
                         <flux:button :href="route('reports.published-documents.print-data', ['code' => $verification->code, 'download' => 1])" icon="arrow-down-tray">Data Pencetakan CSV</flux:button>
                         <flux:button :href="route('reports.published-documents.print-data', ['code' => $verification->code, 'download' => 1, 'format' => 'xlsx'])" icon="arrow-down-tray">Data Pencetakan XLSX</flux:button>
-                        @if (count($printCodes) < collect($snapshotRecipients)->whereNotNull('identity_id')->count())
+                        @if (count($printCodes) < collect($recipientPage->items())->whereNotNull('identity_id')->count())
                             <form method="POST" action="{{ route('reports.published-documents.print-codes.prepare', $verification->code) }}">
                                 @csrf
                                 <flux:button type="submit">Siapkan Kode Penerima</flux:button>
@@ -116,12 +120,12 @@
                     <table class="w-full text-left text-sm">
                         <thead><tr><th scope="col" class="p-3">Nama</th><th scope="col" class="p-3">Golongan / kelas</th>@if ($mayPrint)<th scope="col" class="p-3">Kode Verifikasi Penerima</th>@endif<th scope="col" class="p-3">Status</th></tr></thead>
                         <tbody>
-                            @forelse ($snapshotRecipients as $recipient)
+                            @forelse ($recipientPage as $recipient)
                                 @php
                                     $identity = isset($recipient['identity_type'], $recipient['identity_id']) ? $recipient['identity_type'].':'.$recipient['identity_id'] : null;
                                     $validity = $identity && $verification->registry_status === 'issued' ? $verification->recipientValidity($identity) : null;
                                 @endphp
-                                <tr x-show="@js(mb_strtolower($recipient['name'])) .includes(search.trim().toLowerCase())" class="border-t border-zinc-200 dark:border-zinc-800">
+                                <tr class="border-t border-zinc-200 dark:border-zinc-800">
                                     <td class="p-3 font-medium">{{ $recipient['name'] }}</td>
                                     <td class="p-3">{{ implode(' · ', array_filter([$recipient['scout_level'] ?? null, $recipient['class_name'] ?? null, $recipient['unit_name'] ?? null])) ?: '—' }}</td>
                                     @if ($mayPrint)
@@ -142,11 +146,12 @@
                                     <td class="p-3">{{ match ($validity) { 'valid' => 'Berlaku', 'removed' => 'Dikeluarkan', 'invalid' => 'Tidak berlaku', 'revoked' => 'Dicabut', default => '—' } }}</td>
                                 </tr>
                             @empty
-                                <tr><td colspan="{{ $mayPrint ? 4 : 3 }}" class="p-4 text-zinc-500">Belum ada snapshot penerima.</td></tr>
+                                <tr><td colspan="{{ $mayPrint ? 4 : 3 }}" class="p-4 text-zinc-500">{{ $recipientSearch === '' ? 'Belum ada snapshot penerima.' : 'Penerima tidak ditemukan.' }}</td></tr>
                             @endforelse
                         </tbody>
                     </table>
                 </div>
+                {{ $recipientPage->links() }}
                 @if ($mayPrint && ! $verification->isRevoked())
                     <flux:modal name="manage-recipient-code" class="w-full max-w-md">
                         <form method="POST" action="{{ route('reports.published-documents.print-codes.change', $verification->code) }}" class="space-y-3">

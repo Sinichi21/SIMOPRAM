@@ -22,16 +22,30 @@ class LetterNumberService
         string|ScoutAdministrationType $administrationType = ScoutAdministrationType::Mabigus,
         ?string $numberFormat = null
     ): string {
+        return $this->nextOutgoingNumbers($schoolId, $date, $type, $field, $administrationType, 1, $numberFormat)[0];
+    }
+
+    /** @return list<string> */
+    public function nextOutgoingNumbers(
+        int $schoolId,
+        CarbonInterface $date,
+        LetterType $type,
+        LetterField $field,
+        string|ScoutAdministrationType $administrationType,
+        int $count,
+        ?string $numberFormat = null,
+    ): array {
+        if ($count < 1) {
+            throw new \InvalidArgumentException('Alokasi membutuhkan minimal satu nomor surat.');
+        }
+
         $administrationType = $this->normalizeType($administrationType);
         $legacy = SchoolLetterSetting::withoutGlobalScope('school')->where('school_id', $schoolId)->firstOrFail();
         $profile = $this->profile($schoolId, $administrationType);
-        $number = $this->nextSequence('outgoing', $schoolId, $administrationType->value, (int) $date->year);
-
+        $last = $this->nextSequence('outgoing', $schoolId, $administrationType->value, (int) $date->year, $count);
         $gudep = $this->gudepTokens($schoolId, (string) $legacy->gudep_code, $administrationType);
-
-        return $this->render($numberFormat ?? ($profile?->number_format ?: $legacy->number_format), [
-            'sequence' => (string) $number,
-            'sequence_padded' => str_pad((string) $number, 3, '0', STR_PAD_LEFT),
+        $format = $numberFormat ?? ($profile?->number_format ?: $legacy->number_format);
+        $tokens = [
             'type' => $type->code,
             'month' => str_pad((string) $date->month, 2, '0', STR_PAD_LEFT),
             'month_roman' => $this->romanMonth((int) $date->month),
@@ -44,7 +58,13 @@ class LetterNumberService
             'administration' => $administrationType->value,
             'administration_label' => $administrationType->shortLabel(),
             'field' => $field->code,
-        ]);
+        ];
+
+        return array_map(fn (int $number): string => $this->render($format, [
+            'sequence' => (string) $number,
+            'sequence_padded' => str_pad((string) $number, 3, '0', STR_PAD_LEFT),
+            ...$tokens,
+        ]), range($last - $count + 1, $last));
     }
 
     public function nextAgenda(
@@ -131,9 +151,9 @@ class LetterNumberService
         ];
     }
 
-    private function nextSequence(string $direction, int $schoolId, string $administrationType, int $year): int
+    private function nextSequence(string $direction, int $schoolId, string $administrationType, int $year, int $count = 1): int
     {
-        return DB::transaction(function () use ($direction, $schoolId, $administrationType, $year): int {
+        return DB::transaction(function () use ($direction, $schoolId, $administrationType, $year, $count): int {
             $sequence = LetterNumberSequence::withoutGlobalScope('school')
                 ->where('school_id', $schoolId)
                 ->where('direction', $direction)
@@ -152,7 +172,7 @@ class LetterNumberService
                 ]);
             }
 
-            $sequence->increment('last_number');
+            $sequence->increment('last_number', $count);
 
             return (int) $sequence->fresh()->last_number;
         }, 3);

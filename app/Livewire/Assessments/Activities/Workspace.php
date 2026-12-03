@@ -8,6 +8,7 @@ use App\Models\ReportVerification;
 use App\Models\User;
 use App\Services\ActivityAssessmentWorkspace;
 use App\Services\BulkDocumentRegistry;
+use App\Services\DocumentIssuanceLimits;
 use App\Services\PublicAssessmentService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -420,6 +421,10 @@ class Workspace extends Component
                 ->where('metadata->assessment_recap->id', $recap->id)->where('registry_status', 'issued')->whereNull('revision_root_id')->get(['code', 'title'])
             : collect();
 
-        return view('livewire.assessments.activities.workspace', compact('activity', 'forms', 'ownForms', 'visibleForms', 'sourceActivities', 'formRows', 'recaps', 'recap', 'preview', 'previewError', 'rows', 'affected', 'entries', 'importForm', 'publicationItems', 'publishers'));
+        $awardIssuanceLimit = $this->tab === 'recaps' && ! empty($preview['awards'])
+            ? app(DocumentIssuanceLimits::class)->limit('individual')
+            : 0;
+
+        return view('livewire.assessments.activities.workspace', compact('activity', 'forms', 'ownForms', 'visibleForms', 'sourceActivities', 'formRows', 'recaps', 'recap', 'preview', 'previewError', 'rows', 'affected', 'entries', 'importForm', 'publicationItems', 'publishers', 'awardIssuanceLimit'));
     }
 }

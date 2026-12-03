@@ -16,6 +16,7 @@ use App\Models\Semester;
 use App\Services\ActivityAssessmentWorkspace;
 use App\Services\BulkDocumentRegistry;
 use App\Services\DocumentApprovalService;
+use App\Services\DocumentIssuanceLimits;
 use App\Services\DocumentSignatoryService;
 use App\Services\ExternalDocumentRegistry;
 use App\Services\LetterAdministrationBootstrapService;
@@ -25,6 +26,7 @@ use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\QueryException;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
@@ -94,6 +96,9 @@ class Index extends Component
     #[Locked]
     public array $bulkPreview = [];
 
+    #[Locked]
+    public int $bulkPreviewCount = 0;
+
     public bool $showBatches = false;
 
     public ?int $batchFilter = null;
@@ -116,8 +121,12 @@ class Index extends Component
         $all = $requestedWinner === 'all' && ! $collective;
         $winners = collect($award['winners'] ?? [])->when(! $all, fn ($rows) => $rows->where('key', $requestedWinner))->values();
         abort_unless($award && $winners->isNotEmpty() && ! $award['conflict'], 404);
-        abort_if($winners->count() > BulkDocumentRegistry::MAX_RECIPIENTS, 422, 'Pilih penerima satu per satu untuk penghargaan ini.');
+        $mode = $collective ? 'collective' : 'individual';
+        $limit = app(DocumentIssuanceLimits::class)->limit($mode);
+        abort_if($winners->count() > $limit, 422, 'Jumlah penerima penghargaan melebihi batas '.$limit.' orang.');
         $winner = $winners->first();
+        $people = $collective ? $winner['members'] : $winners->all();
+        abort_if(count($people) > $limit, 422, 'Jumlah penerima penghargaan melebihi batas '.$limit.' orang.');
 
         $this->assessmentSource = [
             'id' => $recap->id, 'version' => $recap->snapshot['version'], 'award' => $award['name'],
@@ -132,9 +141,8 @@ class Index extends Component
             $this->registrySemester = (string) $activity->semester_id;
             $this->registry['activity_id'] = $activity->id;
         }
-        $this->bulkMode = $collective ? 'collective' : 'individual';
+        $this->bulkMode = $mode;
         $this->bulkGroupName = $collective ? $winner['name'] : '';
-        $people = $collective ? $winner['members'] : $winners->all();
         $keys = collect($people)->filter(fn (array $person): bool => filled($person['student_id'] ?? null))
             ->map(fn (array $person): string => $person['person_id'] ? 'person:'.$person['person_id'] : 'student:'.$person['student_id']);
         $this->bulkPersonIds = $bulk->whereRecipientKeys($bulk->recipientCandidates(status: ''), $keys->all())->get()
@@ -151,9 +159,10 @@ class Index extends Component
         abort_unless(auth()->user()?->can('report_verifications.manage'), 403);
         $this->baseQuery();
         $this->reset(['assessmentSource', 'registrySemester', 'bulkStep', 'bulkMode', 'bulkGroupName', 'bulkExternalNames', 'bulkSearch',
-            'bulkClassroom', 'bulkLevel', 'bulkUnit', 'bulkGroup', 'bulkActivity', 'bulkMembership', 'bulkMembershipStatus', 'bulkPersonIds', 'bulkPreview',
+            'bulkClassroom', 'bulkLevel', 'bulkUnit', 'bulkGroup', 'bulkActivity', 'bulkMembership', 'bulkMembershipStatus', 'bulkPersonIds', 'bulkPreview', 'bulkPreviewCount',
             'recipientTab', 'externalInput', 'signatories', 'signatorySearch', 'signatoryPreview']);
         $this->resetPage('recipientsPage');
+        $this->resetPage('selectedRecipientsPage');
         $bootstrap->ensureForSchool(app(SchoolContext::class)->id());
         $this->registry = [
             'document_date' => now()->toDateString(),
@@ -226,7 +235,15 @@ class Index extends Component
     public function addFilteredBulkRecipients(BulkDocumentRegistry $service): void
     {
         $this->authorizeRecipients();
-        $keys = $this->bulkCandidatesQuery($service)->limit(BulkDocumentRegistry::MAX_RECIPIENTS + 1)->get()
+        $query = $this->bulkCandidatesQuery($service);
+        $limit = $this->recipientLimit();
+        if ($query->count() > $limit) {
+            $this->addError('bulkPersonIds', 'Hasil filter melebihi batas '.$limit.' orang. Persempit filter penerima.');
+
+            return;
+        }
+
+        $keys = $query->limit($limit + 1)->get(['identity_type', 'identity_id'])
             ->map(fn (object $row): string => $row->identity_type.':'.$row->identity_id)->all();
         if ($keys === []) {
             $this->addError('bulkPersonIds', 'Tidak ada anggota yang sesuai dengan filter.');
@@ -247,8 +264,9 @@ class Index extends Component
     private function addBulkPeople(array $personIds): void
     {
         $ids = array_unique([...$this->bulkPersonIds, ...$personIds]);
-        if (count($ids) + count($this->externalRecipientNames()) > BulkDocumentRegistry::MAX_RECIPIENTS) {
-            $this->addError('bulkPersonIds', 'Daftar penerima melebihi batas '.BulkDocumentRegistry::MAX_RECIPIENTS.' orang. Persempit filter atau hapus beberapa pilihan.');
+        $limit = $this->recipientLimit();
+        if (count($ids) + count($this->externalRecipientNames()) + $this->organizationCount() > $limit) {
+            $this->addError('bulkPersonIds', 'Daftar penerima melebihi batas '.$limit.' orang. Persempit filter atau hapus beberapa pilihan.');
 
             return;
         }
@@ -269,18 +287,26 @@ class Index extends Component
         $this->resetErrorBag(['bulkPersonIds', 'bulkExternalNames']);
     }
 
-    public function addExternalRecipients(): void
+    public function addExternalRecipients(BulkDocumentRegistry $service): void
     {
         $this->authorizeRecipients();
-        $this->validate(['externalInput' => ['required', 'string', 'max:13000']], ['externalInput.required' => 'Silakan masukkan nama penerima eksternal.']);
-        $names = collect([...$this->externalRecipientNames(), ...$this->splitNames($this->externalInput)])
-            ->unique(fn (string $name): string => mb_strtolower($name));
-        if ($names->count() + count($this->bulkPersonIds) > BulkDocumentRegistry::MAX_RECIPIENTS) {
-            $this->addError('externalInput', 'Daftar penerima melebihi batas '.BulkDocumentRegistry::MAX_RECIPIENTS.' orang.');
+        $this->validate(['externalInput' => ['required', 'string', 'max:'.DocumentIssuanceLimits::MAX_EXTERNAL_INPUT]], ['externalInput.required' => 'Silakan masukkan nama penerima eksternal.']);
+        $names = $service->externalNames($this->bulkExternalNames."\n".$this->externalInput);
+        $limit = $this->recipientLimit();
+        if (count($names) + count($this->bulkPersonIds) + $this->organizationCount() > $limit) {
+            $this->addError('externalInput', 'Daftar penerima melebihi batas '.$limit.' orang.');
 
             return;
         }
-        $this->bulkExternalNames = $names->implode("\n");
+        foreach ($names as $name) {
+            if (mb_strlen($name) > DocumentIssuanceLimits::MAX_NAME_LENGTH) {
+                $this->addError('externalInput', 'Setiap nama penerima maksimal 255 karakter.');
+
+                return;
+            }
+        }
+
+        $this->bulkExternalNames = implode("\n", $names);
         $this->reset('externalInput');
         $this->resetErrorBag(['externalInput', 'bulkExternalNames']);
     }
@@ -326,12 +352,17 @@ class Index extends Component
 
     private function externalRecipientNames(): array
     {
-        return $this->splitNames($this->bulkExternalNames);
+        return app(BulkDocumentRegistry::class)->externalNames($this->bulkExternalNames);
     }
 
-    private function splitNames(string $names): array
+    private function recipientLimit(): int
     {
-        return array_values(array_filter(array_map('trim', preg_split('/\R/u', $names) ?: []), fn (string $name): bool => $name !== ''));
+        return app(DocumentIssuanceLimits::class)->limit($this->bulkStep === 0 ? 'collective' : $this->bulkMode);
+    }
+
+    private function organizationCount(): int
+    {
+        return (int) ($this->bulkStep === 0 && filled($this->registry['organization'] ?? null));
     }
 
     public function nextBulkStep(BulkDocumentRegistry $service): void
@@ -346,8 +377,9 @@ class Index extends Component
             ]);
             $this->bulkStep = 2;
         } elseif ($this->bulkStep === 2) {
-            $this->validate(['bulkExternalNames' => ['nullable', 'string', 'max:13000']]);
-            $this->bulkPreview = $service->recipients($this->bulkPersonIds, $this->bulkExternalNames);
+            $recipients = $service->recipients($this->bulkPersonIds, $this->bulkExternalNames, $this->bulkMode);
+            $this->bulkPreviewCount = count($recipients);
+            $this->bulkPreview = array_slice($recipients, 0, 20);
             $this->bulkStep = 3;
         }
     }
@@ -375,13 +407,20 @@ class Index extends Component
         $validated = $this->validate([
             'bulkMode' => ['required', Rule::in(['individual', 'collective'])],
             'bulkGroupName' => ['required_if:bulkMode,collective', 'nullable', 'string', 'max:255'],
-            'bulkExternalNames' => ['nullable', 'string', 'max:13000'],
+            'bulkExternalNames' => ['nullable', 'string', 'max:'.DocumentIssuanceLimits::MAX_EXTERNAL_INPUT],
         ]);
-        $batch = $service->create(
-            $data,
-            $validated['bulkMode'], $validated['bulkGroupName'], $this->bulkPersonIds,
-            $validated['bulkExternalNames'], $this->registryToken, $status,
-        );
+        try {
+            $batch = $service->create(
+                $data,
+                $validated['bulkMode'], $validated['bulkGroupName'], $this->bulkPersonIds,
+                $validated['bulkExternalNames'] ?? '', $this->registryToken, $status,
+            );
+        } catch (QueryException $exception) {
+            report($exception);
+            $this->addError('registry', 'Status batch belum dapat dikonfirmasi. Coba lagi dari formulir ini.');
+
+            return;
+        }
         $this->showRegistryForm = false;
         $this->showBatches = true;
         $this->batchFilter = $batch->id;
@@ -395,6 +434,11 @@ class Index extends Component
             $service->transition($batchId, $status, $this->bulkCancellationReason);
         } catch (ValidationException $exception) {
             $this->addError('bulkBatch', collect($exception->errors())->flatten()->first());
+
+            return;
+        } catch (QueryException $exception) {
+            report($exception);
+            $this->addError('bulkBatch', 'Status batch belum dapat dikonfirmasi. Coba ulangi tindakan ini.');
 
             return;
         }
@@ -435,7 +479,7 @@ class Index extends Component
         $data = $this->validateRegistry(false);
         $data['signatories'] = $this->registrySignatories($data['administration_type']);
         if ($this->bulkPersonIds !== [] || trim($this->bulkExternalNames) !== '') {
-            $data['recipients'] = $recipients->recipients($this->bulkPersonIds, $this->bulkExternalNames);
+            $data['recipients'] = $recipients->recipients($this->bulkPersonIds, $this->bulkExternalNames, 'collective', $this->organizationCount());
         }
         $organization = trim((string) ($data['organization'] ?? ''));
         if ($organization !== '') {
@@ -483,7 +527,7 @@ class Index extends Component
             $rules['registry.organization_contact'] = ['nullable', 'string', 'max:255'];
             $rules['registry.organization_position'] = ['nullable', 'string', 'max:255'];
             $rules['registry.organization_address'] = ['nullable', 'string', 'max:500'];
-            $rules['bulkExternalNames'] = ['nullable', 'string', 'max:13000'];
+            $rules['bulkExternalNames'] = ['nullable', 'string', 'max:'.DocumentIssuanceLimits::MAX_EXTERNAL_INPUT];
         }
 
         $data = $this->validate($rules, [], ['registry.type_id' => 'jenis dokumen', 'registry.activity_id' => 'kegiatan'])['registry'];
@@ -754,6 +798,16 @@ class Index extends Component
         $sources = array_column($this->signatories, 'source');
         $memberReferences = array_column($this->signatories, 'reference');
         $signatorySearch = mb_strtolower(mb_substr(trim($this->signatorySearch), 0, 100));
+        $selectedPeople = $showRecipients && $this->bulkPersonIds !== []
+            ? $bulkRegistry->whereRecipientKeys($bulkRegistry->recipientCandidates(status: ''), $this->bulkPersonIds)->get()
+            : collect();
+        $selectedExternal = $showRecipients ? $this->externalRecipientNames() : [];
+        $selectedCount = $selectedPeople->count() + count($selectedExternal);
+        $pageSize = 20;
+        $selectedLastPage = max(1, (int) ceil($selectedCount / $pageSize));
+        $selectedPage = min($selectedLastPage, max(1, $this->getPage('selectedRecipientsPage')));
+        $offset = ($selectedPage - 1) * $pageSize;
+        $visiblePeople = $selectedPeople->slice($offset, $pageSize);
 
         return view('livewire.reports.published-documents.index', [
             'documents' => $documents,
@@ -769,8 +823,14 @@ class Index extends Component
                 ->latest('start_at')->pluck('title', 'id') : collect(),
             'letterFields' => $showOptions ? LetterField::query()->where('school_id', $schoolId)->where('is_active', true)->orderBy('sort_order')->get() : collect(),
             'bulkCandidates' => $showRecipients && $this->recipientTab === 'registered' ? $this->bulkCandidatesQuery($bulkRegistry)->paginate(10, pageName: 'recipientsPage') : null,
-            'bulkSelected' => $showRecipients ? $bulkRegistry->whereRecipientKeys($bulkRegistry->recipientCandidates(status: ''), $this->bulkPersonIds)->get() : collect(),
-            'externalSelected' => $showRecipients ? $this->externalRecipientNames() : [],
+            'bulkSelected' => $visiblePeople,
+            'externalSelected' => array_slice($selectedExternal, max(0, $offset - $selectedPeople->count()), $pageSize - $visiblePeople->count(), true),
+            'selectedMembershipCounts' => $selectedPeople->countBy('membership'),
+            'selectedExternalCount' => count($selectedExternal),
+            'selectedCount' => $selectedCount + $this->organizationCount(),
+            'selectedPage' => $selectedPage,
+            'selectedLastPage' => $selectedLastPage,
+            'recipientLimit' => $showRecipients || ($showOptions && $this->bulkStep === 3) ? $this->recipientLimit() : null,
             'configuredSignatories' => $showSignatories && in_array('configured', $sources, true)
                 ? $signatoryService->registryConfigured($schoolId, $this->registry['administration_type'] ?? '') : [],
             'memberSignatories' => $showSignatories && in_array('member', $sources, true)

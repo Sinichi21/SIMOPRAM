@@ -18,16 +18,16 @@
                                 <flux:button size="sm" wire:click="filterBatch({{ $batch->id }})">Lihat Dokumen</flux:button>
                                 @can('reports.export')
                                     @if (in_array($batch->status, ['reserved', 'issued'], true))
-                                        <flux:button size="sm" wire:click="exportBatch({{ $batch->id }}, 'csv')">Ekspor CSV</flux:button>
-                                        <flux:button size="sm" wire:click="exportBatch({{ $batch->id }}, 'xlsx')">Ekspor XLSX</flux:button>
-                                        <flux:button size="sm" wire:click="exportBatch({{ $batch->id }}, 'zip')">Unduh QR Massal</flux:button>
+                                        <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'csv', 'download' => 1])">Ekspor CSV</flux:button>
+                                        <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'xlsx', 'download' => 1])">Ekspor XLSX</flux:button>
+                                        <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'zip', 'download' => 1])">Unduh QR Massal</flux:button>
                                     @endif
                                 @endcan
                                 @if ($batch->status === 'draft')
                                     <flux:button size="sm" wire:click="processBatch({{ $batch->id }}, 'reserved')">Reservasi</flux:button>
                                 @endif
                                 @if (in_array($batch->status, ['draft', 'reserved'], true))
-                                    <flux:button size="sm" variant="primary" wire:click="processBatch({{ $batch->id }}, 'issued')" wire:confirm="Terbitkan seluruh dokumen dalam batch ini?">Terbitkan</flux:button>
+                                    <flux:button size="sm" variant="primary" wire:click="processBatch({{ $batch->id }}, 'issued')" wire:loading.attr="disabled" wire:confirm="Terbitkan seluruh dokumen dalam batch ini?">Terbitkan</flux:button>
                                     <details>
                                         <summary class="cursor-pointer px-2 py-1.5">Batalkan</summary>
                                         <div class="mt-2 w-56 space-y-2">
@@ -45,5 +45,6 @@
             </tbody>
         </table>
     </div>
+    <p wire:loading wire:target="processBatch" role="status" class="text-sm text-zinc-500">Batch sedang diproses…</p>
     {{ $batches->links() }}
 </section>

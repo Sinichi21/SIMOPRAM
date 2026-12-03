@@ -21,6 +21,9 @@
                 <flux:menu.item :href="$navigationSchool ? route('schools.landing', $navigationSchool) : route('home').'#sekolah'">School Area</flux:menu.item>
                 <flux:menu.item :href="route('dashboard')">{{ $dashboardLabel }}</flux:menu.item>
                 <flux:menu.separator />
+                @if (auth()->user()->isSuperAdmin())
+                    <flux:menu.item :href="route('settings.document-issuance')">Pengaturan Sistem</flux:menu.item>
+                @endif
                 @can('landing.manage')
                     <flux:menu.item :href="route('settings.landing-content')">Edit landing page</flux:menu.item>
                 @endcan

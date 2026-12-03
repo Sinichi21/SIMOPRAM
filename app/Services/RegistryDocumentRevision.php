@@ -66,9 +66,9 @@ class RegistryDocumentRevision
                 $roster[] = $recipient;
             }
             if ($added !== []) {
-                array_push($roster, ...$this->recipients->recipients($added, ''));
+                array_push($roster, ...$this->recipients->recipients($added, '', 'collective', count($roster)));
             }
-            abort_if(($added !== [] || $removed !== []) && ($roster === [] || count($roster) > BulkDocumentRegistry::MAX_RECIPIENTS), 422);
+            abort_if($removed !== [] && $roster === [], 422);
             abort_if($title === $base->title && $roster === $original, 422);
             $metadata['title'] = $title;
             if ($roster !== $original) {
@@ -120,6 +120,9 @@ class RegistryDocumentRevision
             $before = collect($base->metadata['recipients'] ?? [])->filter($this->identity(...))->keyBy($this->identity(...));
             $after = collect($revision->metadata['recipients'] ?? [])->filter($this->identity(...))->keyBy($this->identity(...));
             $removed = $before->keys()->diff($after->keys());
+            if ($after->keys()->diff($before->keys())->isNotEmpty()) {
+                $this->recipients->assertRecipientLimit(count($revision->metadata['recipients']), 'collective');
+            }
             $corrected = $before->filter(fn (array $recipient, string $key): bool => $after->has($key)
                 && $after[$key]['name'] !== $recipient['name']);
 
@@ -145,11 +148,11 @@ class RegistryDocumentRevision
                 'snapshot_checksum' => app(ReportVerificationService::class)->contentChecksum([$revision->document_number, $revision->title, $revision->metadata]),
             ])->save();
             app(DocumentRecipientCode::class)->prepare($revision);
-            foreach ($after as $recipient) {
-                DB::table('document_recipient_links')->insert([
+            foreach ($after->chunk(200) as $recipients) {
+                DB::table('document_recipient_links')->insert($recipients->map(fn (array $recipient): array => [
                     'report_verification_id' => $revision->id,
                     'identity_type' => $recipient['identity_type'], 'identity_id' => $recipient['identity_id'],
-                ]);
+                ])->values()->all());
             }
             $this->record($revision, 'published');
             $this->notifyRequester($revision, 'Pengajuan revisi dokumen disetujui');

@@ -24,6 +24,7 @@ use App\Models\User;
 use App\Services\BulkDocumentRegistry;
 use App\Services\LetterAdministrationBootstrapService;
 use App\Support\SchoolContext;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
@@ -131,12 +132,18 @@ test('an individual batch produces unique numbers and repeated requests reuse th
     $this->assertDatabaseCount('document_batches', 1);
     $this->assertDatabaseCount('report_verifications', 100);
 
+    DB::table('document_issuance_settings')->insert([
+        'id' => 1, 'collective' => 100, 'individual' => 101, 'chunk_size' => 50,
+    ]);
     $newRecipient = Student::factory()->create(['school_id' => app(SchoolContext::class)->id()]);
     $source = $batch->documents()->firstOrFail();
     $added = $service->addIssuedRecipient($source->code, 'student:'.$newRecipient->id);
     $retryAddition = $service->addIssuedRecipient($source->code, 'student:'.$newRecipient->id);
     expect($retryAddition->id)->toBe($added->id);
     expect($added->document_number)->not->toBe($source->document_number);
+    expect($batch->documents()->count())->toBe(101);
+    $overLimit = Student::factory()->create(['school_id' => app(SchoolContext::class)->id()]);
+    expect(fn () => $service->addIssuedRecipient($source->code, 'student:'.$overLimit->id))->toThrow(ValidationException::class);
     expect($batch->documents()->count())->toBe(101);
 });
 

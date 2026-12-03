@@ -10,6 +10,9 @@
             <div class="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800"><dt class="text-xs text-zinc-500">{{ $label }}</dt><dd class="font-semibold">{{ $value }}</dd></div>
         @endforeach
     </dl>
+    @if ($collective)
+        <p class="text-sm text-zinc-600 dark:text-zinc-400">Kolektif · {{ $snapshot->count() + count($added) - count($removed) }} dari {{ number_format($recipientLimit, 0, ',', '.') }} penerima</p>
+    @endif
     @if ($errors->any())
         <flux:callout color="red" :heading="$errors->first()" />
     @endif
@@ -66,9 +69,7 @@
             <div class="flex flex-wrap gap-2">
                 <flux:button size="sm" wire:click="resetFilters">Reset Filter</flux:button>
                 @if ($mode !== 'correct')
-                    @if ($candidates)
-                        <flux:button size="sm" wire:click="selectResults(true)">Pilih Halaman Ini</flux:button>
-                    @endif
+                    <flux:button size="sm" wire:click="selectResults(true)">Pilih Halaman Ini</flux:button>
                     <flux:button size="sm" wire:click="selectResults">Pilih Semua Hasil Filter</flux:button>
                 @endif
             </div>
@@ -98,9 +99,7 @@
                     </tbody>
                 </table>
             </div>
-            @if ($candidates)
-                {{ $candidates->links() }}
-            @endif
+            {{ ($candidates ?? $filtered)->links() }}
         @endif
         <form wire:submit="review" class="grid gap-3">
             <flux:input wire:model="newTitle" label="Judul baru (opsional)" maxlength="255" />
