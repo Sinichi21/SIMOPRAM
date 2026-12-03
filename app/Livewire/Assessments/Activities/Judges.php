@@ -4,6 +4,7 @@ namespace App\Livewire\Assessments\Activities;
 
 use App\Models\ActivityAssessment;
 use App\Models\ActivityAssessmentReport;
+use App\Services\ActivityAssessmentWorkspace;
 use App\Services\ActivityJudgeService;
 use App\Services\GlobalActivityAccess;
 use App\Services\MessagingService;
@@ -64,7 +65,7 @@ class Judges extends Component
         if ($schoolId === null) {
             app(GlobalActivityAccess::class)->authorize($assessment->activity()->withoutGlobalScope('school')->firstOrFail());
         } else {
-            abort_unless(auth()->user()?->can('activity_assessments.view'), 403);
+            app(ActivityAssessmentWorkspace::class)->activity($assessment->activity_id, false);
         }
 
         return $assessment;

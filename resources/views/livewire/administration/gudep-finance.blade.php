@@ -3,15 +3,19 @@
     <header class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div class="space-y-1">
             <p class="text-xs font-semibold uppercase tracking-widest text-emerald-700 dark:text-emerald-400">Modul Keuangan</p>
-            <h1 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 sm:text-3xl">Dashboard & Buku Kas Gudep</h1>
+            <h1 class="text-2xl font-bold tracking-tight text-zinc-900 dark:text-zinc-50 sm:text-3xl">{{ $activityContext ? 'Keuangan '.$activityContext->title : 'Dashboard & Buku Kas Gudep' }}</h1>
             <p class="max-w-2xl text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Kelola anggaran dan buku kas Gudep. Aset, stok, dan peminjaman tetap bersumber dari Inventaris SIMPRAM.
             </p>
         </div>
+        <div class="flex flex-wrap items-center gap-2">
+        <flux:button :href="route('finance.rkag')" wire:navigate>RKAG</flux:button>
+        <flux:button :href="route('finance.lpj', array_filter(['activity' => $activityContext?->id, 'gudep' => $gudep?->id]))" wire:navigate>LPJ Keuangan</flux:button>
         <a href="{{ route('modules.show', 'keuangan') }}" wire:navigate
             class="inline-flex shrink-0 items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-sm font-medium text-zinc-700 shadow-sm transition hover:bg-zinc-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800">
             Kembali ke Modul Keuangan
         </a>
+        </div>
     </header>
 
     @if (session('status'))
@@ -42,7 +46,7 @@
             </div>
             <div>
                 <label for="finance-academic-year" class="mb-1.5 block text-sm font-medium text-zinc-700 dark:text-zinc-200">Tahun ajaran</label>
-                <select id="finance-academic-year" wire:model.live="academicYearId"
+                <select id="finance-academic-year" wire:model.live="academicYearId" @disabled($activityContext)
                     class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 focus:border-emerald-600 focus:ring-emerald-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100">
                     <option value="">Pilih tahun ajaran</option>
                     @foreach ($years as $option)
@@ -52,6 +56,53 @@
             </div>
         </div>
     </section>
+
+    @if ($activityFinance)
+        <section aria-label="Ringkasan keuangan kegiatan" class="space-y-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
+            @if ($financeChildren->isNotEmpty())
+                <flux:select wire:model.live="activityFinanceScope" label="Lingkup realisasi">
+                    <option value="self">Hanya kegiatan ini</option>
+                    <option value="all">Kegiatan ini dan seluruh subkegiatan</option>
+                    @foreach ($financeChildren as $child)
+                        <option value="{{ $child->id }}">Kegiatan ini dan {{ $child->title }}</option>
+                    @endforeach
+                </flux:select>
+            @endif
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <flux:heading size="lg">Keuangan kegiatan</flux:heading>
+                <flux:button :href="route('finance.index').'#buku-kas'" wire:navigate>Lihat seluruh buku kas</flux:button>
+            </div>
+            <dl class="grid gap-3 sm:grid-cols-3">
+                <div><dt>Dana diterima</dt><dd class="text-lg font-semibold tabular-nums">Rp{{ number_format($activityFinance['income'], 0, ',', '.') }}</dd></div>
+                <div><dt>Realisasi pengeluaran</dt><dd class="text-lg font-semibold tabular-nums">Rp{{ number_format($activityFinance['expense'], 0, ',', '.') }}</dd></div>
+                <div><dt>Penerimaan dikurangi pengeluaran</dt><dd class="text-lg font-semibold tabular-nums">Rp{{ number_format($activityFinance['income'] - $activityFinance['expense'], 0, ',', '.') }}</dd></div>
+            </dl>
+            <div class="overflow-x-auto">
+                <table class="w-full text-sm">
+                    <thead><tr><th scope="col">RKAG</th><th scope="col">Tahun anggaran</th><th scope="col">Anggaran</th><th scope="col">Realisasi</th><th scope="col">Sisa anggaran</th><th scope="col">Penyerapan</th></tr></thead>
+                    <tbody>
+                        @forelse ($activityFinance['plans'] as $plan)
+                            <tr>
+                                <td>{{ $plan['title'] }}</td><td>{{ $plan['year'] }}</td>
+                                <td>Rp{{ number_format($plan['budget'], 0, ',', '.') }}</td><td>Rp{{ number_format($plan['expense'], 0, ',', '.') }}</td>
+                                <td>Rp{{ number_format($plan['budget'] - $plan['expense'], 0, ',', '.') }}</td>
+                                <td>
+                                    {{ number_format(100 * $plan['expense'] / $plan['budget'], 2, ',', '.') }}%
+                                    @if ($plan['expense'] > $plan['budget'])
+                                        <flux:badge size="sm" color="red">Melebihi anggaran</flux:badge>
+                                    @elseif ($plan['warning'] && 100 * $plan['expense'] >= $plan['warning'] * $plan['budget'])
+                                        <flux:badge size="sm" color="amber">Ambang peringatan</flux:badge>
+                                    @endif
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="6">Belum ada alokasi RKAG yang disetujui untuk kegiatan ini.</td></tr>
+                        @endforelse
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    @endif
 
     @if ($gudep && $year)
         {{-- Financial overview --}}
@@ -410,6 +461,14 @@
                                 <p class="mt-1 text-xs text-zinc-500 dark:text-zinc-400">Kategori diambil dari anggaran dan transaksi sebelumnya. Untuk kategori baru, tambahkan dulu di Rencana Anggaran.</p>
                                 @error('cashCategory') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                             </div>
+                            <div>
+                                <flux:input wire:model="cashFundingSource" label="Sumber dana" list="cash-funding-sources" />
+                                <datalist id="cash-funding-sources">
+                                    @foreach ($fundingSources as $source)
+                                        <option value="{{ $source }}"></option>
+                                    @endforeach
+                                </datalist>
+                            </div>
                             <div class="md:col-span-2">
                                 <label for="finance-cash-description" class="mb-1.5 block text-sm font-medium">Uraian <span class="text-red-600">*</span></label>
                                 <input id="finance-cash-description" wire:model="cashDescription" maxlength="255" required placeholder="Deskripsi transaksi" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
@@ -446,6 +505,36 @@
                                     @error('cashInventoryItemId') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                                 </div>
                             @endcan
+                            <div class="space-y-3 sm:col-span-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <flux:heading size="sm">Alokasi ke beberapa kegiatan</flux:heading>
+                                    <flux:button size="sm" wire:click="addCashAllocation">Tambah alokasi</flux:button>
+                                </div>
+                                @foreach ($cashAllocations as $index => $allocation)
+                                    <div wire:key="cash-allocation-{{ $index }}" class="grid items-end gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                                        <flux:select wire:model.live="cashAllocations.{{ $index }}.activity_id" label="Kegiatan">
+                                            <option value="">Pilih kegiatan</option>
+                                            @foreach ($activities as $activity)
+                                                <option value="{{ $activity->id }}">{{ $activity->title }}</option>
+                                            @endforeach
+                                        </flux:select>
+                                        <flux:select wire:model="cashAllocations.{{ $index }}.budget_key" label="Rincian RKAG">
+                                            <option value="">Tanpa rincian RKAG</option>
+                                            @foreach ($rkagAllocationOptions as $key => $item)
+                                                    @if ((int) $allocation['activity_id'] === $item['activity'] || in_array((int) $allocation['activity_id'], $item['children'], true))
+                                                    <option value="{{ $key }}">{{ $item['label'] }} · {{ $item['year'] }}</option>
+                                                @endif
+                                            @endforeach
+                                        </flux:select>
+                                        <flux:input wire:model="cashAllocations.{{ $index }}.amount" label="Alokasi (Rp)" type="number" min="1" />
+                                        <flux:button size="sm" wire:click="removeCashAllocation({{ $index }})">Hapus</flux:button>
+                                    </div>
+                                @endforeach
+                                @error('cashAllocations')<p role="alert" class="text-sm text-red-700 dark:text-red-400">{{ $message }}</p>@enderror
+                                @if ($cashAllocations)
+                                    <flux:text>Sisa nominal masuk ke kegiatan utama bila dipilih. Buku kas tetap mencatat satu transaksi.</flux:text>
+                                @endif
+                            </div>
                             <div class="md:col-span-3">
                                 <label for="finance-cash-notes" class="mb-1.5 block text-sm font-medium">Catatan tambahan</label>
                                 <textarea id="finance-cash-notes" wire:model="cashNotes" rows="2" maxlength="3000" placeholder="Informasi tambahan (opsional)"
@@ -703,6 +792,9 @@
                                 </td>
                                 <td class="whitespace-nowrap px-4 py-4 text-right font-semibold tabular-nums {{ $entry->direction === 'income' ? 'text-emerald-700 dark:text-emerald-400' : 'text-zinc-900 dark:text-zinc-100' }}">
                                     {{ $entry->direction === 'income' ? '+' : '−' }} Rp {{ number_format($entry->amount, 0, ',', '.') }}
+                                    @if ($activityContext && $entry->allocations->isNotEmpty())
+                                        <span class="block text-xs font-normal">Bagian lingkup kegiatan Rp{{ number_format($entry->amountForActivities($financeActivityIds), 0, ',', '.') }}</span>
+                                    @endif
                                 </td>
                                 <td class="px-4 py-4 sm:px-6">
                                     @if ($entry->status === 'posted')

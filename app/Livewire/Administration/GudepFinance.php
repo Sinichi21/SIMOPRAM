@@ -13,6 +13,7 @@ use App\Models\GudepCashInventoryReceiptItem;
 use App\Models\GudepCashPeriod;
 use App\Models\GudepCashReconciliation;
 use App\Models\GudepFinanceBudget;
+use App\Models\GudepRkag;
 use App\Models\InventoryAsset;
 use App\Models\InventoryItem;
 use App\Models\InventoryLoanItem;
@@ -21,18 +22,23 @@ use App\Models\InventoryOwner;
 use App\Models\InventoryStockBalance;
 use App\Models\InventoryStockMovement;
 use App\Models\ScoutGroup;
+use App\Services\ActivityHierarchyService;
 use App\Services\Documents\OfficialDocumentPublisher;
+use App\Services\GudepFinancialReportService;
+use App\Services\GudepRkagService;
 use App\Services\Inventory\InventoryStockService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Throwable;
@@ -88,6 +94,8 @@ class GudepFinance extends Component
 
     public string $cashCategory = '';
 
+    public string $cashFundingSource = '';
+
     public string $cashDate = '';
 
     public string $cashDescription = '';
@@ -100,7 +108,15 @@ class GudepFinance extends Component
 
     public ?int $cashActivityId = null;
 
+    #[Locked]
+    public ?int $activityContextId = null;
+
+    public string $activityFinanceScope = 'self';
+
     public ?int $cashInventoryItemId = null;
+
+    /** @var array<int, array{activity_id: ?int, amount: string, budget_key?: string}> */
+    public array $cashAllocations = [];
 
     public string $ledgerSearch = '';
 
@@ -122,15 +138,23 @@ class GudepFinance extends Component
 
     public string $reconciliationNotesInput = '';
 
-    public function mount(): void
+    public function mount(Request $request): void
     {
         $this->authorizeView();
         $schoolId = $this->schoolId();
         $this->scoutGroupId = ScoutGroup::query()->where('school_id', $schoolId)
             ->orderBy('id')->value('id');
+        if ($request->query->has('gudep')) {
+            $this->scoutGroupId = ScoutGroup::query()->where('school_id', $schoolId)->findOrFail($request->integer('gudep'))->id;
+        }
         $this->academicYearId = AcademicYear::query()->where('school_id', $schoolId)
             ->where('is_active', true)->value('id');
         $this->cashDate = now()->toDateString();
+        if ($request->query->has('activity')) {
+            $activity = Activity::query()->where('school_id', $schoolId)->findOrFail($request->integer('activity'));
+            $this->activityContextId = $this->cashActivityId = $activity->id;
+            $this->academicYearId = $activity->academic_year_id;
+        }
     }
 
     private function cashPeriod(): ?GudepCashPeriod
@@ -509,6 +533,7 @@ class GudepFinance extends Component
         $this->editingCashId = $entry->id;
         $this->cashDirection = $entry->direction;
         $this->cashCategory = $this->canonicalCategory($entry->category);
+        $this->cashFundingSource = $entry->funding_source ?? '';
         $this->cashDate = $entry->occurred_at->toDateString();
         $this->cashDescription = $entry->description;
         $this->cashAmount = (string) $entry->amount;
@@ -516,14 +541,18 @@ class GudepFinance extends Component
         $this->cashNotes = $entry->notes ?? '';
         $this->cashActivityId = $entry->activity_id;
         $this->cashInventoryItemId = $entry->inventory_item_id;
+        $this->cashAllocations = $entry->allocations()->orderBy('id')->get()
+            ->map(fn ($allocation) => ['activity_id' => $allocation->activity_id, 'amount' => (string) $allocation->amount,
+                'budget_key' => $allocation->gudep_rkag_id ? $allocation->gudep_rkag_id.':'.$allocation->rkag_entry_key : ''])->all();
     }
 
     public function cancelCashDraftEdit(): void
     {
         $this->reset([
-            'editingCashId', 'cashCategory', 'cashDescription', 'cashAmount',
-            'cashReference', 'cashNotes', 'cashActivityId', 'cashInventoryItemId',
+            'editingCashId', 'cashCategory', 'cashFundingSource', 'cashDescription', 'cashAmount',
+            'cashReference', 'cashNotes', 'cashActivityId', 'cashInventoryItemId', 'cashAllocations',
         ]);
+        $this->cashActivityId = $this->activityContextId;
         $this->cashDirection = 'income';
         $this->cashDate = now()->toDateString();
     }
@@ -545,12 +574,13 @@ class GudepFinance extends Component
         session()->flash('status', 'Draf transaksi dibatalkan dan dihapus.');
     }
 
-    public function saveCash(): void
+    public function saveCash(GudepRkagService $rkag): void
     {
         $this->authorizeManage();
         $data = $this->validate([
             'cashDirection' => ['required', Rule::in(['income', 'expense'])],
             'cashCategory' => ['required', 'string', 'max:100', Rule::in($this->cashCategoryOptions())],
+            'cashFundingSource' => ['nullable', 'string', 'max:100'],
             'cashDate' => ['required', 'date'],
             'cashDescription' => ['required', 'string', 'max:255'],
             'cashAmount' => ['required', 'integer', 'min:1', 'max:999999999999'],
@@ -560,7 +590,16 @@ class GudepFinance extends Component
                 ->where('school_id', $this->schoolId())->whereNull('deleted_at')],
             'cashInventoryItemId' => ['nullable', 'integer', Rule::exists('inventory_items', 'id')
                 ->where('school_id', $this->schoolId())->whereNull('deleted_at')],
+            'cashAllocations' => ['array', 'max:20'],
+            'cashAllocations.*' => ['array:activity_id,amount,budget_key'],
+            'cashAllocations.*.activity_id' => ['required', 'integer', Rule::exists('activities', 'id')
+                ->where('school_id', $this->schoolId())->where('academic_year_id', $this->academicYearId)->whereNull('deleted_at')],
+            'cashAllocations.*.amount' => ['required', 'integer', 'min:1', 'max:999999999999'],
+            'cashAllocations.*.budget_key' => ['nullable', 'string', 'max:58', 'regex:/^[1-9][0-9]{0,17}:[0-9a-f-]{36}$/D'],
         ]);
+        if (array_sum(array_column($data['cashAllocations'], 'amount')) > (int) $data['cashAmount']) {
+            throw ValidationException::withMessages(['cashAllocations' => 'Total alokasi tidak boleh melebihi nominal transaksi.']);
+        }
 
         $year = $this->selectedYear();
         $date = Carbon::parse($data['cashDate'])->toDateString();
@@ -587,7 +626,21 @@ class GudepFinance extends Component
                 ->where('is_active', true)->findOrFail((int) $data['cashInventoryItemId']);
         }
 
-        DB::transaction(function () use ($data, $date, $gudep, $year): void {
+        $allocations = [];
+        $allocationKeys = [];
+        foreach ($data['cashAllocations'] as $index => $allocation) {
+            $budgetKey = $allocation['budget_key'] ?? '';
+            $key = (int) $allocation['activity_id'].':'.$budgetKey;
+            if (isset($allocationKeys[$key])) {
+                throw ValidationException::withMessages(["cashAllocations.$index.budget_key" => 'Gabungkan nominal untuk kegiatan dan rincian RKAG yang sama.']);
+            }
+            $allocationKeys[$key] = true;
+            [$planId, $lineKey] = $budgetKey ? explode(':', $budgetKey, 2) : [null, null];
+            $allocations[] = ['activity_id' => $allocation['activity_id'], 'amount' => $allocation['amount'],
+                'gudep_rkag_id' => $planId, 'rkag_entry_key' => $lineKey];
+        }
+
+        DB::transaction(function () use ($data, $date, $gudep, $year, $allocations, $rkag): void {
             $this->lockOpenPeriod();
 
             $entry = $this->editingCashId !== null
@@ -606,6 +659,7 @@ class GudepFinance extends Component
                 'inventory_item_id' => $data['cashInventoryItemId'] ?: null,
                 'direction' => $data['cashDirection'],
                 'category' => $this->canonicalCategory($data['cashCategory']),
+                'funding_source' => filled($data['cashFundingSource']) ? trim($data['cashFundingSource']) : null,
                 'occurred_at' => $date,
                 'description' => trim($data['cashDescription']),
                 'amount' => (int) $data['cashAmount'],
@@ -614,13 +668,33 @@ class GudepFinance extends Component
                 'status' => 'draft',
                 'created_by' => $entry->created_by ?? auth()->id(),
             ]);
+            $rkag->validateCashAllocations($entry, $allocations);
             $entry->save();
+            $entry->allocations()->delete();
+            $entry->allocations()->createMany($allocations);
         });
 
-        $this->reset(['editingCashId', 'cashCategory', 'cashDescription', 'cashAmount', 'cashReference',
-            'cashNotes', 'cashActivityId', 'cashInventoryItemId']);
+        $this->reset(['editingCashId', 'cashCategory', 'cashFundingSource', 'cashDescription', 'cashAmount', 'cashReference',
+            'cashNotes', 'cashActivityId', 'cashInventoryItemId', 'cashAllocations']);
+        $this->cashActivityId = $this->activityContextId;
         $this->cashDirection = 'income';
         session()->flash('status', 'Draf transaksi berhasil disimpan. Posting agar masuk buku kas.');
+    }
+
+    public function addCashAllocation(): void
+    {
+        $this->authorizeManage();
+        if (count($this->cashAllocations) >= 20) {
+            throw ValidationException::withMessages(['cashAllocations' => 'Maksimal 20 alokasi per transaksi.']);
+        }
+        $this->cashAllocations[] = ['activity_id' => null, 'amount' => '', 'budget_key' => ''];
+    }
+
+    public function removeCashAllocation(int $index): void
+    {
+        $this->authorizeManage();
+        abort_unless(isset($this->cashAllocations[$index]), 404);
+        array_splice($this->cashAllocations, $index, 1);
     }
 
     public function selectCashForInventoryReceipt(int $id): void
@@ -890,15 +964,16 @@ class GudepFinance extends Component
         session()->flash('status', 'Koreksi stok dicatat sebagai pergerakan keluar dengan jejak audit. Saldo kas tetap.');
     }
 
-    public function postCash(int $id): void
+    public function postCash(int $id, GudepRkagService $rkag): void
     {
         $this->authorizeManage();
-        DB::transaction(function () use ($id): void {
+        DB::transaction(function () use ($id, $rkag): void {
             $this->lockOpenPeriod();
             $entry = $this->cashEntries()->lockForUpdate()->find($id);
             abort_unless($entry !== null, 404);
             abort_unless($entry->status === 'draft', 409, 'Transaksi sudah diposting.');
 
+            $rkag->validateCashAllocations($entry, $entry->allocations()->get()->map->only(['activity_id', 'amount', 'gudep_rkag_id', 'rkag_entry_key'])->all());
             $entry->update([
                 'status' => 'posted',
                 'posted_by' => auth()->id(),
@@ -949,7 +1024,7 @@ class GudepFinance extends Component
                 ->where('gudep_cash_entry_id', $original->id)->exists(), 409,
                 'Pengeluaran memiliki penerimaan stok. Koreksi inventaris harus ditangani sebelum pembalikan kas.');
 
-            GudepCashEntry::query()->create([
+            $reversal = GudepCashEntry::query()->create([
                 'school_id' => $this->schoolId(),
                 'scout_group_id' => $original->scout_group_id,
                 'academic_year_id' => $original->academic_year_id,
@@ -957,6 +1032,7 @@ class GudepFinance extends Component
                 'inventory_item_id' => $original->inventory_item_id,
                 'direction' => $original->direction === 'income' ? 'expense' : 'income',
                 'category' => $original->category,
+                'funding_source' => $original->funding_source,
                 'occurred_at' => $original->occurred_at,
                 'description' => 'Pembalikan: '.$original->description,
                 'amount' => $original->amount,
@@ -969,6 +1045,7 @@ class GudepFinance extends Component
                 'reversal_of_id' => $original->id,
                 'reversal_reason' => trim($data['reversalReason']),
             ]);
+            $reversal->allocations()->createMany($original->allocations()->get()->map->only(['activity_id', 'amount', 'gudep_rkag_id', 'rkag_entry_key'])->all());
         });
 
         $this->reset(['reversalEntryId', 'reversalReason']);
@@ -1050,13 +1127,14 @@ class GudepFinance extends Component
      */
     private function cashTotals(): array
     {
-        $originalIncome = (int) $this->cashEntries()->where('status', 'posted')
+        $posted = $this->cashEntries()->where('status', 'posted');
+        $originalIncome = (int) (clone $posted)
             ->whereNull('reversal_of_id')->where('direction', 'income')->sum('amount');
-        $originalExpense = (int) $this->cashEntries()->where('status', 'posted')
+        $originalExpense = (int) (clone $posted)
             ->whereNull('reversal_of_id')->where('direction', 'expense')->sum('amount');
-        $reversedIncome = (int) $this->cashEntries()->where('status', 'posted')
+        $reversedIncome = (int) (clone $posted)
             ->whereNotNull('reversal_of_id')->where('direction', 'expense')->sum('amount');
-        $reversedExpense = (int) $this->cashEntries()->where('status', 'posted')
+        $reversedExpense = (int) (clone $posted)
             ->whereNotNull('reversal_of_id')->where('direction', 'income')->sum('amount');
 
         return [
@@ -1292,14 +1370,45 @@ class GudepFinance extends Component
         abort_unless(auth()->user()?->can('reports.export'), 403);
     }
 
-    public function render(): View
+    public function render(GudepRkagService $rkag): View
     {
         $this->authorizeView();
         $schoolId = $this->schoolId();
         $gudep = $this->scoutGroupId !== null ? $this->selectedGudep() : null;
         $year = $this->academicYearId !== null ? $this->selectedYear() : null;
+        $activityContext = $this->activityContextId === null ? null
+            : Activity::query()->where('school_id', $schoolId)->findOrFail($this->activityContextId);
+        $activityFinance = null;
+        $financeChildren = $activityContext ? app(ActivityHierarchyService::class)->accessibleChildren($activityContext, auth()->user())
+            ->where('academic_year_id', $activityContext->academic_year_id) : collect();
+        $financeActivityIds = [];
 
         $ledgerQuery = $gudep && $year ? $this->cashEntries() : null;
+        if ($ledgerQuery !== null && $activityContext) {
+            abort_unless((int) $year->id === (int) $activityContext->academic_year_id, 422);
+            $children = $this->activityFinanceScope === 'all' ? $financeChildren : $financeChildren->where('id', (int) $this->activityFinanceScope);
+            $financeActivityIds = [$activityContext->id, ...$children->pluck('id')->all()];
+            if (! $children->isEmpty()) {
+                app(ActivityHierarchyService::class)->authorizeSources($activityContext, $financeActivityIds);
+            }
+            $ledgerQuery->forActivities($financeActivityIds);
+            $activityFinance = GudepFinancialReportService::totals((clone $ledgerQuery)->where('status', 'posted')->with('allocations')->lazyById(), $financeActivityIds);
+            $activityFinance['plans'] = GudepRkag::query()->where('school_id', $schoolId)
+                ->where('scout_group_id', $gudep->id)->where('academic_year_id', $year->id)
+                ->whereHas('approvedRevision')->with(['approvedRevision'])->get()
+                ->map(function (GudepRkag $plan) use ($financeActivityIds, $rkag): ?array {
+                    $budget = collect($plan->approvedRevision->entries)->where('direction', 'expense')
+                        ->sum(fn (array $line): int => GudepRkagService::budgetForScope($line, $financeActivityIds));
+                    if ($budget === 0) {
+                        return null;
+                    }
+                    $expense = $rkag->realizedExpenseForScope($plan, $financeActivityIds);
+
+                    return ['title' => $plan->title, 'year' => $plan->budget_year, 'budget' => $budget, 'expense' => $expense,
+                        'warning' => $plan->warning_percent];
+                })
+                ->filter();
+        }
         if ($ledgerQuery !== null) {
             $search = trim($this->ledgerSearch);
             if ($search !== '') {
@@ -1320,7 +1429,7 @@ class GudepFinance extends Component
 
         $ledgerMatches = $ledgerQuery !== null ? (clone $ledgerQuery)->count() : 0;
         $cash = $ledgerQuery !== null
-            ? $ledgerQuery->with(['evidences', 'reversedEntry', 'inventoryReceipt.additionalItems', 'inventoryReceipt.corrections'])->withExists('reversals')->orderByDesc('occurred_at')->orderByDesc('id')->limit(100)->get()
+            ? $ledgerQuery->with(['allocations', 'evidences', 'reversedEntry', 'inventoryReceipt.additionalItems', 'inventoryReceipt.corrections'])->withExists('reversals')->orderByDesc('occurred_at')->orderByDesc('id')->limit(100)->get()
             : collect();
         $totals = $gudep && $year ? $this->cashTotals() : ['income' => 0, 'expense' => 0];
         $income = $totals['income'];
@@ -1348,6 +1457,10 @@ class GudepFinance extends Component
         return view('livewire.administration.gudep-finance', [
             'gudep' => $gudep,
             'year' => $year,
+            'activityContext' => $activityContext,
+            'activityFinance' => $activityFinance,
+            'financeChildren' => $financeChildren,
+            'financeActivityIds' => $financeActivityIds,
             'gudepOptions' => ScoutGroup::query()->where('school_id', $schoolId)->orderBy('name')->get(),
             'years' => AcademicYear::query()->where('school_id', $schoolId)->orderByDesc('start_date')->get(),
             'budgets' => $gudep && $year ? $this->budgets()->orderBy('category')->get() : collect(),
@@ -1370,6 +1483,8 @@ class GudepFinance extends Component
             'activities' => $year ? Activity::query()->where('school_id', $schoolId)
                 ->where('academic_year_id', $year->id)->orderBy('title')->get() : collect(),
             'cashCategoryOptions' => $gudep && $year ? $this->cashCategoryOptions() : [],
+            'rkagAllocationOptions' => $gudep && $year && $this->cashAllocations ? $rkag->approvedAllocations($schoolId, $gudep->id, $year->id) : [],
+            'fundingSources' => $gudep && $year ? $this->cashEntries()->whereNotNull('funding_source')->distinct()->orderBy('funding_source')->pluck('funding_source') : collect(),
             'receivingCashEntry' => $gudep && $year && $this->receivingCashEntryId !== null
                 ? $this->cashEntries()->find($this->receivingCashEntryId) : null,
             'receivingItems' => $canViewInventory

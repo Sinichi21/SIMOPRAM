@@ -13,6 +13,7 @@ use App\Models\ScoutGroup;
 use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
 use App\Models\Semester;
+use App\Services\ActivityAssessmentWorkspace;
 use App\Services\BulkDocumentRegistry;
 use App\Services\DocumentApprovalService;
 use App\Services\DocumentSignatoryService;
@@ -40,6 +41,9 @@ class Index extends Component
     public bool $showRegistryForm = false;
 
     public array $registry = [];
+
+    #[Locked]
+    public array $assessmentSource = [];
 
     public string $registrySemester = 'active';
 
@@ -96,11 +100,57 @@ class Index extends Component
 
     public string $bulkCancellationReason = '';
 
+    public function mount(LetterAdministrationBootstrapService $bootstrap, BulkDocumentRegistry $bulk): void
+    {
+        $id = request()->integer('assessmentRecap');
+        if ($id <= 0) {
+            return;
+        }
+        $this->openBulkRegistry($bootstrap);
+        $schoolId = app(SchoolContext::class)->id();
+        $recap = app(ActivityAssessmentWorkspace::class)->issuanceRecap($id, $schoolId);
+        $activity = Activity::withoutGlobalScope('school')->findOrFail($recap->activity_id);
+        $award = $recap->snapshot['awards'][request()->integer('award', -1)] ?? null;
+        $requestedWinner = request()->string('winner')->toString();
+        $collective = ($recap->snapshot['mode'] ?? null) === 'team';
+        $all = $requestedWinner === 'all' && ! $collective;
+        $winners = collect($award['winners'] ?? [])->when(! $all, fn ($rows) => $rows->where('key', $requestedWinner))->values();
+        abort_unless($award && $winners->isNotEmpty() && ! $award['conflict'], 404);
+        abort_if($winners->count() > BulkDocumentRegistry::MAX_RECIPIENTS, 422, 'Pilih penerima satu per satu untuk penghargaan ini.');
+        $winner = $winners->first();
+
+        $this->assessmentSource = [
+            'id' => $recap->id, 'version' => $recap->snapshot['version'], 'award' => $award['name'],
+            'source_form' => ($award['form'] ?? null) ?: null, 'source_criterion' => ($award['criterion'] ?? null) ?: null,
+            'source_activity_id' => $award['source_activity_id'] ?? $recap->activity_id,
+            'winner' => $all ? $winners->count().' penerima' : $winner['name'], 'rank' => $all ? null : $winner['rank'],
+            'activity' => $recap->snapshot['activity'], 'members' => $collective ? $winner['members'] : [],
+            'positions' => $winners->map(fn (array $row): array => ['key' => $row['key'], 'name' => $row['name'], 'rank' => $row['rank']])->all(),
+        ];
+        $this->registry['title'] = $award['name'];
+        if ($activity->school_id === $schoolId && $activity->semester_id) {
+            $this->registrySemester = (string) $activity->semester_id;
+            $this->registry['activity_id'] = $activity->id;
+        }
+        $this->bulkMode = $collective ? 'collective' : 'individual';
+        $this->bulkGroupName = $collective ? $winner['name'] : '';
+        $people = $collective ? $winner['members'] : $winners->all();
+        $keys = collect($people)->filter(fn (array $person): bool => filled($person['student_id'] ?? null))
+            ->map(fn (array $person): string => $person['person_id'] ? 'person:'.$person['person_id'] : 'student:'.$person['student_id']);
+        $this->bulkPersonIds = $bulk->whereRecipientKeys($bulk->recipientCandidates(status: ''), $keys->all())->get()
+            ->map(fn ($person): string => $person->identity_type.':'.$person->identity_id)->values()->all();
+        $external = collect($people)->reject(fn (array $person): bool => $person['student_id'] &&
+            in_array($person['person_id'] ? 'person:'.$person['person_id'] : 'student:'.$person['student_id'], $this->bulkPersonIds, true));
+        abort_if($external->pluck('name')->map(fn (string $name): string => mb_strtolower(trim($name)))->duplicates()->isNotEmpty(), 422,
+            'Ada penerima eksternal dengan nama sama. Buka wizard per penerima agar identitas tidak tergabung.');
+        $this->bulkExternalNames = $people === [] ? $winner['name'] : $external->pluck('name')->implode("\n");
+    }
+
     public function openRegistry(LetterAdministrationBootstrapService $bootstrap): void
     {
         abort_unless(auth()->user()?->can('report_verifications.manage'), 403);
         $this->baseQuery();
-        $this->reset(['registrySemester', 'bulkStep', 'bulkMode', 'bulkGroupName', 'bulkExternalNames', 'bulkSearch',
+        $this->reset(['assessmentSource', 'registrySemester', 'bulkStep', 'bulkMode', 'bulkGroupName', 'bulkExternalNames', 'bulkSearch',
             'bulkClassroom', 'bulkLevel', 'bulkUnit', 'bulkGroup', 'bulkActivity', 'bulkMembership', 'bulkMembershipStatus', 'bulkPersonIds', 'bulkPreview',
             'recipientTab', 'externalInput', 'signatories', 'signatorySearch', 'signatoryPreview']);
         $this->resetPage('recipientsPage');
@@ -312,6 +362,15 @@ class Index extends Component
     {
         $this->authorizeBulkStep(3);
         $data = $this->validateRegistry(true);
+        if ($this->assessmentSource !== []) {
+            $recap = app(ActivityAssessmentWorkspace::class)->issuanceRecap($this->assessmentSource['id'], app(SchoolContext::class)->id());
+            if (($recap->snapshot['version'] ?? null) !== $this->assessmentSource['version']) {
+                throw ValidationException::withMessages(['registry' => 'Rekap telah berubah. Buka kembali wizard dari hasil final terbaru.']);
+            }
+            $data['assessment_recap'] = $this->assessmentSource;
+            $data['activity_id'] = $recap->activity_id;
+            $data['event_name'] = $this->assessmentSource['activity']['name'];
+        }
         $data['signatories'] = $this->registrySignatories($data['administration_type']);
         $validated = $this->validate([
             'bulkMode' => ['required', Rule::in(['individual', 'collective'])],

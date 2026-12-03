@@ -10,6 +10,7 @@
                 <flux:input wire:model="title" label="Nama form / cabang lomba" required />
                 <flux:select wire:model="mode" label="Jenis peserta"><option value="individual">Individu</option><option value="team">Regu / tim</option></flux:select>
             </div>
+            <flux:textarea wire:model="description" label="Deskripsi form" rows="2" />
             <flux:textarea wire:model="participants" label="Nama peserta / tim (satu nama per baris)" description="Peserta tidak perlu memiliki akun atau terdaftar pada sekolah. Gunakan nama yang berbeda untuk setiap peserta." rows="5" required />
             <flux:button wire:click="useRegisteredParticipants">Ambil peserta terverifikasi dari pendaftaran</flux:button>
             <div class="space-y-4">
@@ -18,13 +19,13 @@
                     <div wire:key="criterion-{{ $editingId ?? 'new' }}-{{ $index }}" class="grid gap-3 rounded-xl border border-zinc-200 p-4 sm:grid-cols-2 lg:grid-cols-4 dark:border-zinc-800">
                         <flux:input wire:model="criteria.{{ $index }}.name" label="Nama kriteria" required />
                         <flux:input wire:model="criteria.{{ $index }}.max_score" type="number" min="0.01" max="999999.99" step="0.01" label="Nilai maksimal" required />
-                        <flux:input wire:model="criteria.{{ $index }}.weight" type="number" min="0" max="100" step="0.01" label="Bobot (%)" required />
+                        <flux:input wire:model.live.debounce.250ms="criteria.{{ $index }}.weight" type="number" min="0" max="100" step="0.01" label="Bobot (%)" required />
                         <div class="flex items-end"><flux:button wire:click="removeCriterion({{ $index }})">Hapus kriteria</flux:button></div>
                         <div class="sm:col-span-2 lg:col-span-4"><flux:input wire:model="criteria.{{ $index }}.description" label="Petunjuk kriteria (opsional)" /></div>
                     </div>
                 @endforeach
                 <flux:button wire:click="addCriterion">Tambah kriteria</flux:button>
-                <flux:text>Total bobot harus 100% saat form diaktifkan. Peserta dan kriteria dikunci setelah link juri dibuat.</flux:text>
+                <flux:text>Total bobot sekarang {{ collect($criteria)->sum(fn ($criterion) => (float) ($criterion['weight'] ?? 0)) }}%. Aktivasi memerlukan 100%. Peserta dan kriteria dikunci setelah link juri dibuat.</flux:text>
             </div>
             <flux:button type="submit" variant="primary">Simpan Form</flux:button>
         </fieldset>

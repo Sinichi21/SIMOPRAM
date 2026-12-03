@@ -28,6 +28,7 @@ class ActivityAssessmentReportService
             abort_unless(app(SchoolContext::class)->id() === $assessment->school_id, 404);
             abort_unless(School::whereKey($assessment->school_id)->where('is_active', true)->exists(), 403);
             abort_unless(auth()->user()->can('activity_assessments.publish') && auth()->user()->can('reports.export'), 403);
+            app(ActivityAssessmentWorkspace::class)->activity($assessment->activity_id, false, 'publish');
         }
     }
 

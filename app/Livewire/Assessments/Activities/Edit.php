@@ -6,6 +6,7 @@ use App\Models\ActivityAssessment;
 use App\Models\ActivityAssessmentCriterion;
 use App\Models\AssessmentFactor;
 use App\Services\ActivityAssessmentService;
+use App\Services\ActivityAssessmentWorkspace;
 use App\Services\PublicAssessmentService;
 use App\Support\SchoolContext;
 use Illuminate\Validation\Rule;
@@ -61,7 +62,7 @@ class Edit extends Component
 
     protected function assessment(): ActivityAssessment
     {
-        return ActivityAssessment::query()
+        $assessment = ActivityAssessment::query()
             ->with([
                 'activity',
                 'factor',
@@ -71,6 +72,9 @@ class Edit extends Component
             ->findOrFail(
                 $this->assessmentId
             );
+        app(ActivityAssessmentWorkspace::class)->activity($assessment->activity_id, false);
+
+        return $assessment;
     }
 
     protected function loadAssessment(): void

@@ -6,8 +6,11 @@ use App\Models\AcademicYear;
 use App\Models\GudepAccreditationEvidenceLink;
 use App\Models\GudepAccreditationIndicator;
 use App\Models\GudepAchievement;
+use App\Models\GudepActivityReport;
 use App\Models\GudepCashPeriod;
+use App\Models\GudepFinancialReport;
 use App\Models\GudepFormation;
+use App\Models\GudepRkagRevision;
 use App\Models\GudepWorkProgram;
 use App\Models\ReportVerification;
 use App\Models\ScoutGroup;
@@ -144,13 +147,19 @@ class GudepAccreditationPortfolio extends Component
 
         return ReportVerification::query()
             ->where('school_id', $scope['school_id'])
-            ->where('source_type', ScoutGroup::class)
-            ->where('source_id', $scope['scout_group_id'])
-            ->where('series_key', 'year-'.$scope['academic_year_id'])
-            ->whereIn('document_type', [
-                'gudep_profile', 'gudep_members', 'gudep_cash_book',
-                'gudep_finance_lpj', 'gudep_development',
-            ])
+            ->where(function (Builder $query) use ($scope): void {
+                $query->where(fn (Builder $legacy) => $legacy
+                    ->where('source_type', ScoutGroup::class)->where('source_id', $scope['scout_group_id'])
+                    ->where('series_key', 'year-'.$scope['academic_year_id'])
+                    ->whereIn('document_type', ['gudep_profile', 'gudep_members', 'gudep_cash_book', 'gudep_finance_lpj', 'gudep_development']))
+                    ->orWhereIn('id', GudepFinancialReport::query()->where($scope)->whereNotNull('report_verification_id')->select('report_verification_id'))
+                    ->orWhereIn('id', GudepActivityReport::query()->where('school_id', $scope['school_id'])->where('scout_group_id', $scope['scout_group_id'])
+                        ->whereHas('activity', fn (Builder $activity) => $activity->where('school_id', $scope['school_id'])->where('academic_year_id', $scope['academic_year_id']))
+                        ->whereNotNull('report_verification_id')->select('report_verification_id'))
+                    ->orWhereIn('id', GudepRkagRevision::query()
+                        ->whereHas('rkag', fn (Builder $plan) => $plan->where($scope))
+                        ->whereNotNull('report_verification_id')->select('report_verification_id'));
+            })
             ->whereNotNull('file_path')
             ->whereNotNull('file_sha256')
             ->whereNull('revoked_at')

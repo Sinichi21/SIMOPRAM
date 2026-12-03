@@ -577,7 +577,7 @@
 
                             <input
                                 type="number"
-                                wire:model="criterionWeight"
+                                wire:model.live.debounce.300ms="criterionWeight"
                                 min="0.01"
                                 max="100"
                                 step="0.01"
@@ -587,6 +587,7 @@
                                        dark:border-zinc-700
                                        dark:bg-zinc-900"
                             >
+                            <small>Total setelah disimpan {{ round($totalWeight - ($assessment->criteria->firstWhere('id', $editingCriterionId)?->weight ?? 0) + $criterionWeight, 2) }}%</small>
                         </div>
 
 
