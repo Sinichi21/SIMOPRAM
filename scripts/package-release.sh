@@ -12,6 +12,7 @@ test -f public/build/manifest.json
 test -f vendor/autoload.php
 tar -czf "$ARCHIVE" \
   --exclude='bootstrap/cache/*.php' \
+  --exclude='bootstrap/cache/views' \
   --exclude='public/hot' \
   --exclude='public/storage' \
   --exclude='public/fonts-manifest.dev.json' \
