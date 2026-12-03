@@ -80,14 +80,7 @@
                 </div>
             </section>
         @endif
-        @foreach ($results ?? [] as $result)
-            <section class="mt-6 space-y-5 rounded-3xl border border-zinc-200 bg-white p-6 sm:p-10 dark:border-zinc-800 dark:bg-zinc-900">
-                <div><p class="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Tiga peserta teratas</p><h2 class="mt-2 text-2xl font-bold">{{ $result['assessment']->title }}</h2></div>
-                <p class="text-sm text-zinc-500">{{ $result['assessment']->is_special ? 'Rata-rata nilai juri yang sudah final. Hasil dapat berubah selama penjurian berlangsung.' : 'Nilai peserta yang sudah dinilai.' }}</p>
-                @include('landing.ranking-table', ['rankings' => $result['rankings']])
-                <flux:button variant="primary" :href="$school ? route('schools.activities.results', [$school, $activity->id, $result['assessment']->id]) : route('public.activities.results', [$activity->id, $result['assessment']->id])">Detail seluruh perolehan nilai</flux:button>
-            </section>
-        @endforeach
+        @include('landing.activity-results-section')
     </main>
     @fluxScripts
 </body>

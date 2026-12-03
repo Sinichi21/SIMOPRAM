@@ -26,6 +26,8 @@ class GlobalManage extends Component
 
     public string $title = '';
 
+    public string $description = '';
+
     public string $mode = 'team';
 
     public string $participants = '';
@@ -44,6 +46,14 @@ class GlobalManage extends Component
         if ($activityId) {
             app(GlobalActivityAccess::class)->available(auth()->user())->findOrFail($activityId);
             $this->activityId = $activityId;
+            if ($id = request()->integer('form')) {
+                abort_unless($this->assessment($id)->activity_id === $activityId, 404);
+                if ($this->assessment($id)->judges()->exists()) {
+                    $this->selectedId = $id;
+                } else {
+                    $this->edit($id);
+                }
+            }
         }
     }
 
@@ -83,7 +93,7 @@ class GlobalManage extends Component
         abort_unless(auth()->user() && app(GlobalActivityAccess::class)->canEnter(auth()->user()), 403);
         $this->validate([
             'activityId' => ['required', 'integer', Rule::exists('activities', 'id')->whereNull('school_id')->whereNull('deleted_at')],
-            'title' => ['required', 'string', 'max:200'], 'mode' => ['required', 'in:individual,team'],
+            'title' => ['required', 'string', 'max:200'], 'description' => ['nullable', 'string', 'max:5000'], 'mode' => ['required', 'in:individual,team'],
             'participants' => ['required', 'string', 'max:30000'],
             'criteria' => ['required', 'array', 'min:1', 'max:30'],
             'criteria.*.name' => ['required', 'string', 'max:150'],
@@ -99,7 +109,10 @@ class GlobalManage extends Component
             if ($assessment->exists && $assessment->judges()->exists()) {
                 throw ValidationException::withMessages(['participants' => 'Kriteria dan peserta dikunci setelah link juri dibuat.']);
             }
+            $keepRoster = $assessment->exists && $assessment->activity_id === $this->activityId && $assessment->mode === $this->mode
+                && $assessment->targets()->orderBy('id')->pluck('participant_name')->all() === $names->all();
             $assessment->fill(['activity_id' => $this->activityId, 'title' => trim($this->title), 'mode' => $this->mode,
+                'description' => trim($this->description) ?: null,
                 'is_special' => true, 'status' => 'draft', 'published_at' => null, 'results_published_at' => null]);
             $assessment->school_id = null;
             if (! $assessment->exists) {
@@ -107,12 +120,16 @@ class GlobalManage extends Component
             }
             $assessment->save();
             $assessment->criteria()->delete();
-            $assessment->targets()->delete();
+            if (! $keepRoster) {
+                $assessment->targets()->delete();
+            }
             foreach ($this->criteria as $index => $criterion) {
                 $assessment->criteria()->create([...$criterion, 'sort_order' => $index + 1]);
             }
-            foreach ($names as $name) {
-                $assessment->targets()->create(['participant_name' => $name]);
+            if (! $keepRoster) {
+                foreach ($names as $name) {
+                    $assessment->targets()->create(['participant_name' => $name]);
+                }
             }
 
             return $assessment;
@@ -129,6 +146,7 @@ class GlobalManage extends Component
         $this->selectedId = $id;
         $this->activityId = $assessment->activity_id;
         $this->title = $assessment->title;
+        $this->description = $assessment->description ?? '';
         $this->mode = $assessment->mode;
         $this->participants = $assessment->targets->pluck('participant_name')->implode("\n");
         $this->criteria = $assessment->criteria->map(fn ($criterion): array => [
@@ -159,7 +177,7 @@ class GlobalManage extends Component
 
     public function newForm(): void
     {
-        $this->reset('editingId', 'selectedId', 'title', 'participants', 'criteria', 'mode');
+        $this->reset('editingId', 'selectedId', 'title', 'description', 'participants', 'criteria', 'mode');
         $this->resetValidation();
     }
 

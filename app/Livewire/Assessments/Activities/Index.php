@@ -6,6 +6,7 @@ use App\Models\Activity;
 use App\Models\ActivityAssessment;
 use App\Models\AssessmentFactor;
 use App\Models\ScoutLevel;
+use App\Services\ActivityAssessmentWorkspace;
 use App\Services\ActivityAssignmentFilter;
 use App\Services\PublicAssessmentService;
 use App\Support\SchoolContext;
@@ -37,6 +38,9 @@ class Index extends Component
     public function mount(ActivityAssignmentFilter $assignmentFilter): void
     {
         $this->assignmentFilter = $assignmentFilter->defaultMode(auth()->user());
+        if ($id = request()->integer('activity')) {
+            $this->activityId = app(ActivityAssessmentWorkspace::class)->activity($id, false)->id;
+        }
     }
 
     public function updatedAssignmentFilter(): void
@@ -49,6 +53,7 @@ class Index extends Component
         $schoolId = app(SchoolContext::class)->id();
         abort_unless($schoolId, 409);
         $assessment = ActivityAssessment::query()->where('school_id', $schoolId)->findOrFail($id);
+        app(ActivityAssessmentWorkspace::class)->activity($assessment->activity_id, false, 'publish');
         $service->setPublished($assessment, $published);
         $this->resetValidation('publication');
         session()->flash('status', $published ? 'Hasil penilaian ditampilkan pada detail kegiatan publik.' : 'Hasil penilaian disembunyikan dari publik.');
@@ -105,12 +110,7 @@ class Index extends Component
         |--------------------------------------------------------------------------
         */
 
-        Activity::query()
-            ->findOrFail(
-                $validated[
-                    'activityId'
-                ]
-            );
+        app(ActivityAssessmentWorkspace::class)->activity((int) $validated['activityId'], false, 'create');
 
         if (! $this->isSpecial) {
             AssessmentFactor::query()

@@ -588,7 +588,17 @@
                                     @endcan
 
                                     @can('activity_assessments.view')
+                                        <a href="{{ route('activity-assessments.workspace', $activity->id) }}" wire:navigate class="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm">Penilaian</a>
                                         <a href="{{ route('activity-participation.show', $activity->id) }}" wire:navigate class="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm">Poin Keaktifan</a>
+                                    @endcan
+
+                                    @can('gudep.finance.view')
+                                        <a href="{{ route('finance.index', ['activity' => $activity->id]) }}#buku-kas" wire:navigate class="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm">Keuangan</a>
+                                    @endcan
+                                    @can('reports.activities')
+                                        @if ($activity->activity_type !== 'regular')
+                                            <a href="{{ route('activities.special-reports', $activity->id) }}" wire:navigate class="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm">LPJ Kegiatan Khusus</a>
+                                        @endif
                                     @endcan
 
                                     @can('journals.view')

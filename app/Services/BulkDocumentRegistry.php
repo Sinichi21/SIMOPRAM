@@ -174,6 +174,13 @@ class BulkDocumentRegistry
                 return $existing;
             }
 
+            if (isset($data['assessment_recap'])) {
+                $recap = app(ActivityAssessmentWorkspace::class)->issuanceRecap($data['assessment_recap']['id'], $schoolId, lock: true);
+                if (($recap->snapshot['version'] ?? null) !== $data['assessment_recap']['version']) {
+                    throw ValidationException::withMessages(['registry' => 'Rekap telah berubah. Buka wizard dari hasil final terbaru.']);
+                }
+            }
+
             $recipients = $this->recipients($personIds, $externalNames);
             $batch = DocumentBatch::query()->create([
                 'school_id' => $schoolId,

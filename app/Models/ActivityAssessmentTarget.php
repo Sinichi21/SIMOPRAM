@@ -49,6 +49,11 @@ class ActivityAssessmentTarget extends Model
         );
     }
 
+    public function activityEntry(): BelongsTo
+    {
+        return $this->belongsTo(ActivityEntry::class);
+    }
+
     public function scoutUnit(): BelongsTo
     {
         return $this->belongsTo(

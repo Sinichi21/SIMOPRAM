@@ -129,6 +129,10 @@ class RolePermissionSeeder extends Seeder
             'gudep.operations.manage',
             'gudep.finance.view',
             'gudep.finance.manage',
+            'gudep.finance.rkag.approve',
+            'gudep.finance.lpj.approve',
+            'gudep.activity_lpj.approve',
+            'gudep.activity_lpj.templates.manage',
             'gudep.finance.close.approve',
 
             'classrooms.view',

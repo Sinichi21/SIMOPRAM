@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Activity;
 use App\Models\ActivityAssessment;
+use App\Models\ActivityAssessmentRecap;
 use App\Models\Announcement;
 use App\Models\LandingPageSetting;
 use App\Models\School;
@@ -183,6 +184,7 @@ class LandingPageController extends Controller
             'category' => 'Kegiatan', 'body' => $activity->description,
             'date' => $activity->start_at, 'activity' => $activity, 'journal' => null,
             'results' => $this->results($activity),
+            ...$this->recapSections($activity),
             ...$this->activityHierarchy($activity),
         ]);
     }
@@ -226,7 +228,7 @@ class LandingPageController extends Controller
 
         return view('landing.detail', ['school' => null, 'title' => $activity->title, 'category' => 'Kegiatan',
             'body' => $activity->description, 'date' => $activity->start_at, 'activity' => $activity, 'journal' => null,
-            'results' => $this->results($activity), ...$this->activityHierarchy($activity)]);
+            'results' => $this->results($activity), ...$this->recapSections($activity), ...$this->activityHierarchy($activity)]);
     }
 
     public function schoolResults(School $school, int $activityId, int $assessmentId): View
@@ -241,11 +243,51 @@ class LandingPageController extends Controller
         return $this->resultsView($activity, $assessmentId);
     }
 
+    public function schoolRecap(School $school, int $activityId, int $recapId): View
+    {
+        return $this->recapView($this->findPublicActivity($school, $activityId), $recapId, $school);
+    }
+
+    public function globalRecap(int $activityId, int $recapId): View
+    {
+        $activity = $this->publicActivities(Activity::query()->whereNull('school_id'))->findOrFail($activityId);
+
+        return $this->recapView($activity, $recapId);
+    }
+
+    private function recapView(Activity $activity, int $recapId, ?School $school = null): View
+    {
+        $service = app(PublicAssessmentService::class);
+        $recap = $service->publishedRecaps($activity)->findOrFail($recapId);
+
+        return view('landing.activity-recap', ['activity' => $activity, 'school' => $school, 'name' => $recap->name, 'presentation' => $service->recapPresentation($recap)]);
+    }
+
+    private function recapSections(Activity $activity): array
+    {
+        $service = app(PublicAssessmentService::class);
+        $recaps = $service->publishedRecaps($activity)->orderBy('id')->get()->map(fn ($recap): array => ['id' => $recap->id] + $service->recapPresentation($recap));
+        $awards = $service->publishedRecaps($activity, 'awards')->orderBy('id')->get()->map(fn ($recap): array => $service->recapPresentation($recap, 'awards'));
+        $resultsUnderCorrection = ActivityAssessmentRecap::query()->where('school_id', $activity->school_id)
+            ->where('activity_id', $activity->id)->whereNull('snapshot')->whereNotNull('history')->cursor()
+            ->contains(function (ActivityAssessmentRecap $recap): bool {
+                $last = collect($recap->history)->last();
+
+                return filled($last['published_at'] ?? null) || filled($last['awards_published_at'] ?? null);
+            });
+
+        return compact('recaps', 'awards', 'resultsUnderCorrection');
+    }
+
     private function resultsView(Activity $activity, int $assessmentId, ?School $school = null): View
     {
         $service = app(PublicAssessmentService::class);
         $assessment = $service->publishedFor($activity)->firstWhere('id', $assessmentId);
         abort_unless($assessment, 404);
+        if ($assessment->public_visibility !== null) {
+            return view('landing.activity-recap', ['activity' => $activity, 'school' => $school, 'name' => $assessment->title,
+                'presentation' => $service->formPresentation($assessment)]);
+        }
         $rankings = $service->rankings($assessment);
         $resultJudges = $assessment->is_special ? app(ActivityJudgeService::class)->resultJudges($assessment) : collect();
 
@@ -257,9 +299,17 @@ class LandingPageController extends Controller
     {
         $service = app(PublicAssessmentService::class);
 
-        return $service->publishedFor($activity)->map(fn ($assessment): array => [
-            'assessment' => $assessment, 'rankings' => $service->rankings($assessment)->whereNotNull('score')->take(3),
-        ]);
+        return $service->publishedFor($activity)->map(function ($assessment) use ($service): array {
+            $preview = $assessment->public_visibility ?? ['level' => 'score', 'limit' => 3, 'members' => false];
+            $preview['limit'] = min($preview['limit'] ?? 3, 3);
+
+            $presentation = $service->formPresentation($assessment, $preview);
+            if ($assessment->public_visibility === null) {
+                $presentation['rows'] = array_slice($presentation['rows'], 0, 3);
+            }
+
+            return ['id' => $assessment->id, 'legacy' => $assessment->public_visibility === null, ...$presentation];
+        });
     }
 
     private function publicActivities(Builder $query): Builder

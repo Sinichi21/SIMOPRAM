@@ -31,12 +31,15 @@ use App\Http\Controllers\SchoolRegistrationController;
 use App\Http\Controllers\SchoolSwitchController;
 use App\Http\Controllers\StudentDocumentController;
 use App\Http\Middleware\SetGlobalContentContext;
+use App\Livewire\Activities\GudepActivityReportEditor;
 use App\Livewire\Administration\GudepAccreditationPortfolio;
 use App\Livewire\Administration\GudepDevelopment;
 use App\Livewire\Administration\GudepFinance;
+use App\Livewire\Administration\GudepFinancialReports;
 use App\Livewire\Administration\GudepOperations;
 use App\Livewire\Administration\GudepOrganization;
 use App\Livewire\Administration\GudepProgramPlanner;
+use App\Livewire\Administration\GudepRkag;
 use App\Livewire\Auth\Register;
 use App\Livewire\Inventory\Index;
 use App\Livewire\Inventory\Loans;
@@ -80,6 +83,7 @@ Route::get('/kegiatan-umum-saya', [ActivityParticipantPortalController::class, '
 Route::get('/informasi/pengumuman/{announcementId}', [LandingPageController::class, 'globalAnnouncement'])->whereNumber('announcementId')->name('public.announcements.show');
 Route::get('/informasi/kegiatan/{activityId}', [LandingPageController::class, 'globalActivity'])->whereNumber('activityId')->name('public.activities.show');
 Route::get('/informasi/kegiatan/{activityId}/hasil/{assessmentId}', [LandingPageController::class, 'globalResults'])->whereNumber(['activityId', 'assessmentId'])->name('public.activities.results');
+Route::get('/informasi/kegiatan/{activityId}/rekap/{recapId}', [LandingPageController::class, 'globalRecap'])->whereNumber(['activityId', 'recapId'])->name('public.activities.recap');
 Route::get('/s/{school:slug}/kegiatan/{activityId}/hasil/{assessmentId}', [LandingPageController::class, 'schoolResults'])->whereNumber(['activityId', 'assessmentId'])->name('schools.activities.results');
 
 Route::middleware(['auth', SetGlobalContentContext::class])->group(function (): void {
@@ -96,6 +100,8 @@ Route::middleware(['auth', SetGlobalContentContext::class])->group(function (): 
     Route::view('/admin/kegiatan-umum', 'admin.public-activities')->name('admin.public-activities');
     Route::view('/admin/pengumuman-umum', 'admin.public-announcements')->name('admin.public-announcements');
     Route::view('/admin/penilaian-umum', 'assessments.global-manage')->name('admin.public-assessments');
+    Route::view('/admin/kegiatan/{activity}/penilaian', 'assessments.activity-workspace', ['global' => true])
+        ->whereNumber('activity')->name('admin.activity-assessment-workspace');
 });
 Route::livewire('/settings/landing-content', LandingContent::class)
     ->middleware('auth')->name('settings.landing-content');
@@ -122,6 +128,7 @@ require __DIR__.'/blog.php';
 Route::get('/s/{school:slug}', [LandingPageController::class, 'school'])->name('schools.landing');
 Route::get('/s/{school:slug}/pengumuman/{announcementId}', [LandingPageController::class, 'announcement'])->whereNumber('announcementId')->name('schools.announcements.show');
 Route::get('/s/{school:slug}/kegiatan/{activityId}', [LandingPageController::class, 'activity'])->whereNumber('activityId')->name('schools.activities.show');
+Route::get('/s/{school:slug}/kegiatan/{activityId}/rekap/{recapId}', [LandingPageController::class, 'schoolRecap'])->whereNumber(['activityId', 'recapId'])->name('schools.activities.recap');
 Route::get('/s/{school:slug}/dokumentasi/{activityId}', [LandingPageController::class, 'documentation'])->whereNumber('activityId')->name('schools.documentation.show');
 Route::post('/pendaftaran-sekolah', [SchoolRegistrationController::class, 'store'])
     ->middleware('throttle:5,1')
@@ -290,6 +297,19 @@ Route::middleware([
         Route::get('/keuangan', GudepFinance::class)
             ->middleware('can:gudep.finance.view')
             ->name('finance.index');
+
+        Route::get('/keuangan/rkag', GudepRkag::class)
+            ->middleware('can:gudep.finance.view')
+            ->name('finance.rkag');
+
+        Route::get('/keuangan/lpj', GudepFinancialReports::class)
+            ->middleware('can:gudep.finance.view')
+            ->name('finance.lpj');
+
+        Route::get('/kegiatan/{activity}/lpj-khusus', GudepActivityReportEditor::class)
+            ->whereNumber('activity')
+            ->middleware('can:reports.activities')
+            ->name('activities.special-reports');
 
         Route::get('/administrasi/keuangan-sarana', GudepFinance::class)
             ->middleware('can:gudep.finance.view')
@@ -828,6 +848,9 @@ Route::middleware([
             ->name(
                 'activity-assessments.index'
             );
+
+        Route::view('/kegiatan/{activity}/penilaian', 'assessments.activity-workspace', ['global' => false])
+            ->middleware('can:activity_assessments.view')->whereNumber('activity')->name('activity-assessments.workspace');
 
         Route::view(
             '/penilaian/kegiatan/{assessment}/kelola',

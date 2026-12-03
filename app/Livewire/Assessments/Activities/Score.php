@@ -5,6 +5,7 @@ namespace App\Livewire\Assessments\Activities;
 use App\Models\ActivityAssessment;
 use App\Models\ActivityAssessmentTarget;
 use App\Services\ActivityAssessmentService;
+use App\Services\ActivityAssessmentWorkspace;
 use Illuminate\Validation\ValidationException;
 use Livewire\Component;
 
@@ -62,7 +63,7 @@ class Score extends Component
 
     protected function assessment(): ActivityAssessment
     {
-        return ActivityAssessment::query()
+        $assessment = ActivityAssessment::query()
             ->with([
                 'activity',
                 'factor',
@@ -71,6 +72,9 @@ class Score extends Component
             ->findOrFail(
                 $this->assessmentId
             );
+        app(ActivityAssessmentWorkspace::class)->activity($assessment->activity_id, false, 'score');
+
+        return $assessment;
     }
 
     protected function target(): ?ActivityAssessmentTarget

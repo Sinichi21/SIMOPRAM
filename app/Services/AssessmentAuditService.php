@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\ActivityAssessment;
+use App\Models\ActivityAssessmentRecap;
 use App\Models\ActivityJudge;
 use App\Models\AssessmentAuditLog;
 use App\Support\SchoolContext;
@@ -25,12 +26,12 @@ class AssessmentAuditService
             )->id();
 
         abort_unless(
-            $schoolId || ($subject instanceof ActivityJudge || $subject instanceof ActivityAssessment) && $subject->school_id === null,
+            $schoolId || ($subject instanceof ActivityJudge || $subject instanceof ActivityAssessment || $subject instanceof ActivityAssessmentRecap) && $subject->school_id === null,
             409,
             'Pilih sekolah aktif terlebih dahulu.'
         );
 
-        return AssessmentAuditLog::query()
+        $log = AssessmentAuditLog::query()
             ->create([
                 'user_id' => auth()->id(),
 
@@ -58,5 +59,9 @@ class AssessmentAuditService
 
                 'created_at' => now(),
             ]);
+
+        app(ActivityAssessmentNotices::class)->afterAudit($action, $subject, $log->id);
+
+        return $log;
     }
 }

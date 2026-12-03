@@ -31,6 +31,7 @@ class ActivityAssessment extends Model
         return [
             'is_special' => 'boolean',
             'results_published_at' => 'datetime',
+            'public_visibility' => 'array',
             'published_at' => 'datetime',
         ];
     }

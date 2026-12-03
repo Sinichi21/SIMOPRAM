@@ -39,6 +39,9 @@
             @else
             <form wire:submit="{{ $bulkStep === 1 ? 'nextBulkStep' : "registerExternal('issued')" }}" class="space-y-4">
                 <flux:heading size="lg">{{ $bulkStep === 1 ? 'Penerbitan Massal · Informasi Dokumen' : 'Registrasi Dokumen Eksternal' }}</flux:heading>
+                @if ($assessmentSource !== [])
+                    <p class="text-sm">{{ $assessmentSource['activity']['name'] }} · {{ $assessmentSource['award'] }} · {{ $assessmentSource['winner'] }}</p>
+                @endif
                 <div class="grid gap-4 sm:grid-cols-2">
                 <flux:input label="Judul atau perihal" wire:model="registry.title" />
                 <flux:input label="Tanggal dokumen" wire:model="registry.document_date" type="date" />
