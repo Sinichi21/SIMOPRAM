@@ -14,7 +14,7 @@
         .letterhead-logo-left, .letterhead-logo-right { position: absolute; top: 0; height: 16mm; max-width: 20mm; }
         .letterhead-logo-left { left: 1mm; }
         .letterhead-logo-right { right: 1mm; }
-        .letterhead-title { font-size: 12pt; font-weight: bold; line-height: 1.12; }
+        .letterhead-title { font-size: 14pt !important; font-weight: bold; line-height: 1.12; }
         .letterhead-address { font-size: 8pt; margin-top: 1mm; }
         .report-title { text-align: center; margin-bottom: 3mm; }
         .report-title h1 { font-size: 13pt; margin: 0; text-transform: uppercase; }
