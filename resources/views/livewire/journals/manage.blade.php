@@ -2,7 +2,17 @@
     use Illuminate\Support\Facades\Storage;
 @endphp
 
-<div class="space-y-6">
+<div class="space-y-6" x-data="autosave" x-on:input="edit($event.target)"
+    x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()">
+    @php
+        $autosaveDraft = ($journal === null || $journal->status === 'draft')
+            && auth()->user()->can($journal ? 'journals.update' : 'journals.create');
+    @endphp
+    @if ($autosaveDraft)
+        <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('journal', $activity->id) }}">
+            <x-autosave-status />
+        </div>
+    @endif
 
     @if (session('success'))
 
@@ -169,7 +179,7 @@
     {{-- FORM --}}
 
     <form
-        wire:submit="save"
+        x-on:submit.prevent="afterSave('save')"
         class="rounded-xl border
                border-zinc-200
                bg-white p-6
@@ -312,14 +322,18 @@
             </label>
 
             <textarea
-                wire:model="objective"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="objective"
+                    data-autosave-base="{{ json_encode($objective) }}"
+                @else wire:model="objective" @endif
                 rows="3"
                 class="w-full rounded-lg
                        border border-zinc-300
                        px-3 py-2
                        dark:border-zinc-700
                        dark:bg-zinc-800"
-            ></textarea>
+            >{{ $objective }}</textarea>
 
         </div>
 
@@ -331,14 +345,18 @@
             </label>
 
             <textarea
-                wire:model="material"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="material"
+                    data-autosave-base="{{ json_encode($material) }}"
+                @else wire:model="material" @endif
                 rows="4"
                 class="w-full rounded-lg
                        border border-zinc-300
                        px-3 py-2
                        dark:border-zinc-700
                        dark:bg-zinc-800"
-            ></textarea>
+            >{{ $material }}</textarea>
 
         </div>
 
@@ -350,14 +368,18 @@
             </label>
 
             <textarea
-                wire:model="activity_description"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="activity_description"
+                    data-autosave-base="{{ json_encode($activity_description) }}"
+                @else wire:model="activity_description" @endif
                 rows="6"
                 class="w-full rounded-lg
                        border border-zinc-300
                        px-3 py-2
                        dark:border-zinc-700
                        dark:bg-zinc-800"
-            ></textarea>
+            >{{ $activity_description }}</textarea>
 
             @error('activity_description')
                 <p class="mt-1 text-sm text-red-500">
@@ -379,14 +401,18 @@
                 </label>
 
                 <textarea
-                    wire:model="result"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="result"
+                    data-autosave-base="{{ json_encode($result) }}"
+                @else wire:model="result" @endif
                     rows="4"
                     class="w-full rounded-lg
                            border border-zinc-300
                            px-3 py-2
                            dark:border-zinc-700
                            dark:bg-zinc-800"
-                ></textarea>
+                >{{ $result }}</textarea>
             </div>
 
 
@@ -396,14 +422,18 @@
                 </label>
 
                 <textarea
-                    wire:model="evaluation"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="evaluation"
+                    data-autosave-base="{{ json_encode($evaluation) }}"
+                @else wire:model="evaluation" @endif
                     rows="4"
                     class="w-full rounded-lg
                            border border-zinc-300
                            px-3 py-2
                            dark:border-zinc-700
                            dark:bg-zinc-800"
-                ></textarea>
+                >{{ $evaluation }}</textarea>
             </div>
 
         </div>
@@ -420,14 +450,18 @@
                 </label>
 
                 <textarea
-                    wire:model="follow_up"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="follow_up"
+                    data-autosave-base="{{ json_encode($follow_up) }}"
+                @else wire:model="follow_up" @endif
                     rows="4"
                     class="w-full rounded-lg
                            border border-zinc-300
                            px-3 py-2
                            dark:border-zinc-700
                            dark:bg-zinc-800"
-                ></textarea>
+                >{{ $follow_up }}</textarea>
             </div>
 
 
@@ -437,14 +471,18 @@
                 </label>
 
                 <textarea
-                    wire:model="notes"
+
+                @if ($autosaveDraft)
+                    data-autosave-record="{{ $activity->id }}" data-autosave-field="notes"
+                    data-autosave-base="{{ json_encode($notes) }}"
+                @else wire:model="notes" @endif
                     rows="4"
                     class="w-full rounded-lg
                            border border-zinc-300
                            px-3 py-2
                            dark:border-zinc-700
                            dark:bg-zinc-800"
-                ></textarea>
+                >{{ $notes }}</textarea>
             </div>
 
         </div>
@@ -577,7 +615,7 @@
 
     {{-- PUBLIKASI --}}
 
-    @if ($journal)
+    @if ($journal || $autosaveDraft)
 
         @can('journals.publish')
 
@@ -590,16 +628,13 @@
             >
 
                 @if (
-                    $journal->status ===
-                    'draft'
+                    ! $journal || $journal->status === 'draft'
                 )
 
                     <button
                         type="button"
-                        wire:click="publish" data-upload-guard
-                        wire:confirm="
-                            Publikasikan jurnal ini?
-                        "
+                        x-show="$wire.journalId"
+                        x-on:click="if (confirm('Publikasikan jurnal ini?')) afterSave('publish')" data-upload-guard
                         class="rounded-lg
                                bg-green-600
                                px-4 py-2

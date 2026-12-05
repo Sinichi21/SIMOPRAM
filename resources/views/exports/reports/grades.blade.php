@@ -11,45 +11,55 @@
 
         <tr>
             <td>Sekolah</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $school->name }}
             </td>
         </tr>
 
         <tr>
             <td>NPSN</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $school->npsn ?: '-' }}
             </td>
         </tr>
 
         <tr>
             <td>Tahun Ajaran</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $academicYear?->name ?? '-' }}
             </td>
         </tr>
 
         <tr>
             <td>Semester</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $semester?->name ?? 'Semua Semester' }}
             </td>
         </tr>
 
         <tr>
             <td>Kelas</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $classroom?->name ?? 'Semua Kelas' }}
             </td>
         </tr>
 
         <tr>
             <td>Konfigurasi Nilai</td>
-            <td colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
+            <td data-type="s" colspan="{{ 6 + ($selectedConfig?->items?->count() ?? 0) }}">
                 {{ $selectedConfig?->name ?? '-' }}
             </td>
         </tr>
+
+        <tr>
+            <td>Sumber Data</td>
+            <td data-type="s" colspan="{{ 6 + $selectedConfig->items->count() }}">{{ $reportSourceLabel }}</td>
+        </tr>
+        @if ($selectedClosure)
+            <tr><td>Versi Snapshot</td><td data-type="s">v{{ $selectedClosure->version }}</td></tr>
+            <tr><td>Dikunci Pada</td><td data-type="s">{{ $selectedClosure->locked_at?->format('d/m/Y H:i:s') }}</td></tr>
+            <tr><td>Snapshot Checksum</td><td data-type="s">{{ $selectedClosure->snapshot_checksum }}</td></tr>
+        @endif
 
         <tr></tr>
 
@@ -69,8 +79,8 @@
                     ->sortBy('sort_order')
                 as $item
             )
-                <th>
-                    {{ $item->factor->name }}
+                <th data-type="s">
+                    {{ $item->factor?->name ?? 'Faktor '.$item->assessment_factor_id }}
                     ({{ number_format(
                         (float) $item->weight,
                         0
@@ -116,15 +126,15 @@
                     {{ $index + 1 }}
                 </td>
 
-                <td>
+                <td data-type="s">
                     {{ $student->nis }}
                 </td>
 
-                <td>
+                <td data-type="s">
                     {{ $student->name }}
                 </td>
 
-                <td>
+                <td data-type="s">
                     {{ $enrollment?->classroom?->name ?? '-' }}
                 </td>
 
@@ -148,7 +158,7 @@
                         {{ $score
                             ? number_format(
                                 (float) $score->score,
-                                2
+                                2, '.', ''
                             )
                             : '-'
                         }}
@@ -167,14 +177,14 @@
                     }}
                 </td>
 
-                <td>
+                <td data-type="s">
                     {{ $finalGrade
                         ?->letter_grade
                         ?? '-'
                     }}
                 </td>
 
-                <td>
+                <td data-type="s">
                     {{ $finalGrade
                         ?->description
                         ?? '-'

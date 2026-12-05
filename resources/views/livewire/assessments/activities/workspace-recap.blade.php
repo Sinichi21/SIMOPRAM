@@ -130,12 +130,12 @@
             </div>
             @if ($recap && ! $editing)
                 <div class="flex flex-wrap gap-2">
-                    @if ($global || auth()->user()->can('reports.export'))<flux:button size="sm" wire:click="export">Ekspor CSV</flux:button>@endif
+                    @if ($global || auth()->user()->can('reports.export'))<flux:button size="sm" data-file-preview wire:click="export">Ekspor CSV</flux:button>@endif
                     @if ($canUpdate && ! $recap->snapshot)<flux:button size="sm" wire:click="editRecap">Edit konfigurasi</flux:button>@endif
                     @if ($canPublish && ! $recap->snapshot)
-                        <flux:button size="sm" variant="primary" wire:click="finalize" wire:confirm="Finalisasi rekap dan simpan snapshot hasil?">Finalisasi</flux:button>
+                        <flux:button size="sm" variant="primary" :data-autosave-confirm="$global ? null : (json_encode($forms->whereIn('id', array_keys($recap->configuration['forms'] ?? []))->where('is_special', false)->map(fn ($form) => \App\Support\AutosaveChanges::scope('activity', $form->id))->values()))" wire:click="finalize" wire:confirm="Finalisasi rekap dan simpan snapshot hasil?">Finalisasi</flux:button>
                     @elseif ($canPublish)
-                        <flux:button size="sm" wire:click="publishRecap({{ $recap->published_at ? 'false' : 'true' }})" wire:confirm="Ubah publikasi rekap ini?">{{ $recap->published_at ? 'Tarik publikasi' : 'Publikasikan rekap' }}</flux:button>
+                        <flux:button size="sm" :data-autosave-confirm="! $global && ! $recap->published_at ? json_encode($forms->whereIn('id', array_keys($recap->configuration['forms'] ?? []))->where('is_special', false)->map(fn ($form) => \App\Support\AutosaveChanges::scope('activity', $form->id))->values()) : null" wire:click="publishRecap({{ $recap->published_at ? 'false' : 'true' }})" wire:confirm="Ubah publikasi rekap ini?">{{ $recap->published_at ? 'Tarik publikasi' : 'Publikasikan rekap' }}</flux:button>
                     @endif
                 </div>
             @endif

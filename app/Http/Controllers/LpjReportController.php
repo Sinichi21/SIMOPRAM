@@ -108,6 +108,11 @@ class LpjReportController extends Controller
             throw $exception;
         }
 
+        $request->attributes->set('file-preview.archive', $verification->code);
+        $request->attributes->set('file-preview.title', $verification->title);
+        $request->attributes->set('file-preview.permission', 'reports.export');
+        $request->attributes->set('file-preview.metadata', ['Sekolah' => $data['school']->name, 'Periode' => $periodLabel]);
+
         return response(
             $binary,
             200,

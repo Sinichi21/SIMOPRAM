@@ -18,8 +18,8 @@
                                 <flux:button size="sm" wire:click="filterBatch({{ $batch->id }})">Lihat Dokumen</flux:button>
                                 @can('reports.export')
                                     @if (in_array($batch->status, ['reserved', 'issued'], true))
-                                        <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'csv', 'download' => 1])">Ekspor CSV</flux:button>
-                                        <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'xlsx', 'download' => 1])">Ekspor XLSX</flux:button>
+                                        <flux:button size="sm" target="_blank" rel="noopener noreferrer" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'csv', 'review' => 1])">Ekspor CSV</flux:button>
+                                        <flux:button size="sm" target="_blank" rel="noopener noreferrer" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'xlsx', 'review' => 1])">Ekspor XLSX</flux:button>
                                         <flux:button size="sm" :href="route('reports.published-documents.batch-export', ['batchId' => $batch->id, 'format' => 'zip', 'download' => 1])">Unduh QR Massal</flux:button>
                                     @endif
                                 @endcan

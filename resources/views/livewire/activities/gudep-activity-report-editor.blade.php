@@ -1,4 +1,5 @@
-<div class="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6 lg:py-8">
+<div class="mx-auto max-w-7xl space-y-5 px-4 py-5 sm:px-6 lg:py-8"
+    x-data="autosave" x-on:input="edit($event.target)" x-on:autosave:flush="flush()">
     @php
         $canEdit = auth()->user()->can('activities.update');
         $canApprove = auth()->user()->can('gudep.activity_lpj.approve');
@@ -14,6 +15,11 @@
         $templates = \App\Services\GudepActivityReportService::TEMPLATES;
         $roles = \App\Services\GudepActivityReportService::ROLES;
     @endphp
+    @if ($editable)
+        <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('activity-lpj', $report->id) }}">
+            <x-autosave-status />
+        </div>
+    @endif
     <header class="flex flex-wrap items-start justify-between gap-3">
         <div>
             <flux:text>LPJ Kegiatan Khusus</flux:text>
@@ -23,7 +29,7 @@
             @endif
         </div>
         <div class="flex flex-wrap gap-2">
-            @if ($report)<flux:button wire:click="close">Daftar versi</flux:button>@endif
+            @if ($report)<flux:button x-on:click="afterSave('close')">Daftar versi</flux:button>@endif
             <flux:button :href="route('activities.index')" wire:navigate>Kegiatan</flux:button>
         </div>
     </header>
@@ -101,7 +107,7 @@
         <div class="grid gap-4 lg:grid-cols-[17rem_1fr]">
             <nav aria-label="Bagian LPJ" class="space-y-1">
                 @foreach ($report->sections as $index => $item)
-                    <button type="button" wire:key="lpj-section-{{ $index }}" wire:click="selectSection({{ $index }})" @if ($sectionIndex === $index) aria-current="true" @endif
+                    <button type="button" wire:key="lpj-section-{{ $index }}" x-on:click="afterSave('selectSection', {{ $index }})" @if ($sectionIndex === $index) aria-current="true" @endif
                         @class(['flex w-full justify-between gap-2 rounded-md px-3 py-2 text-left text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800',
                             'bg-zinc-100 font-semibold dark:bg-zinc-800' => $sectionIndex === $index])>
                         <span>{{ $item['title'] }}</span>
@@ -109,7 +115,7 @@
                     </button>
                 @endforeach
                 @if ($editable)
-                    <form wire:submit="addSection" class="space-y-2 pt-4">
+                    <form x-on:submit.prevent="afterSave('addSection')" class="space-y-2 pt-4">
                         <flux:input wire:model="customTitle" label="Judul bagian tambahan" />
                         <flux:checkbox wire:model="customRequired" label="Bagian wajib" />
                         <flux:button type="submit" size="sm">Tambah bagian</flux:button>
@@ -144,8 +150,9 @@
                     @endif
                 @endif
                 @if ($editable)
-                    <form wire:submit="saveSection" class="space-y-3">
-                        <x-rich-text-editor wire:model="narrative" label="Narasi bagian" />
+                    <form x-on:submit.prevent="afterSave('saveSection')" class="space-y-3">
+                        <x-rich-text-editor wire:key="lpj-narrative-{{ $report->id }}-{{ $sectionIndex }}" wire:model="narrative"
+                            :autosave-record="$sectionIndex" autosave-field="narrative" label="Narasi bagian" />
                         <flux:select wire:model="sectionStatus" label="Status bagian">
                             @foreach ($sectionsStates as $value => $label)
                                 @if ($value !== 'not_applicable' || ! $section['required'])<option value="{{ $value }}">{{ $label }}</option>@endif
@@ -157,8 +164,8 @@
                     <div class="text-sm">{!! \App\Services\RichText::html($section['narrative']) !!}</div>
                 @endif
                 <div class="flex justify-between gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-700">
-                    <flux:button size="sm" wire:click="selectSection({{ $sectionIndex - 1 }})" :disabled="$sectionIndex <= 0">Sebelumnya</flux:button>
-                    <flux:button size="sm" wire:click="selectSection({{ $sectionIndex + 1 }})" :disabled="$sectionIndex >= count($report->sections) - 1">Selanjutnya</flux:button>
+                    <flux:button size="sm" x-on:click="afterSave('selectSection', {{ $sectionIndex - 1 }})" :disabled="$sectionIndex <= 0">Sebelumnya</flux:button>
+                    <flux:button size="sm" x-on:click="afterSave('selectSection', {{ $sectionIndex + 1 }})" :disabled="$sectionIndex >= count($report->sections) - 1">Selanjutnya</flux:button>
                 </div>
             </section>
         </div>
@@ -181,8 +188,8 @@
                     @endif
                 @endif
                 <div class="flex flex-wrap gap-2">
-                    <flux:button wire:click="syncSources">Perbarui data sumber</flux:button>
-                    <flux:button variant="primary" wire:click="changeStatus('submit')" wire:confirm="Ajukan bagian LPJ yang sudah disimpan?">Ajukan LPJ</flux:button>
+                    <flux:button x-on:click="afterSave('syncSources')">Perbarui data sumber</flux:button>
+                    <flux:button variant="primary" x-on:click="if (confirm('Ajukan bagian LPJ yang sudah disimpan?')) afterSave('changeStatus', 'submit')">Ajukan LPJ</flux:button>
                 </div>
             @elseif ($report->status === 'submitted' && $canApprove)
                 <flux:textarea wire:model="reason" label="Catatan bila dikembalikan" rows="2" />
@@ -202,7 +209,7 @@
                     <flux:select wire:model="format" label="Format pratinjau">
                         <option value="summary">Ringkas</option><option value="complete">Lengkap</option><option value="attachments">Lengkap dengan daftar lampiran</option>
                     </flux:select>
-                    <flux:button wire:click="exportPreview">Pratinjau PDF</flux:button>
+                    <flux:button data-file-preview wire:click="exportPreview">Pratinjau PDF</flux:button>
                     @if ($report->officialDocument)
                         <flux:button :href="route('reports.published-documents.show', ['code' => $report->officialDocument->code])">Buka arsip</flux:button>
                     @elseif ($report->status === 'approved')

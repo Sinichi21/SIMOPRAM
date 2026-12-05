@@ -8,252 +8,58 @@
     </title>
 
     <style>
-        @page {
-            margin: 12mm 16mm 27mm 16mm;
-        }
-
-        * {
-            box-sizing: border-box;
-        }
-
-        body {
-            margin: 0;
-            font-family: "Times New Roman", Times, serif;
-            font-size: 9pt;
-            line-height: 1.35;
-            color: #111827;
-        }
-
-        /* Kop resmi: identik dengan kop PDF Persuratan. */
-        .letterhead {
-            border-bottom: 1.6px solid #000;
-            margin-bottom: 4mm;
-            min-height: 22mm;
-            padding: 0 2mm 2.5mm;
-            position: relative;
-            text-align: center;
-        }
-
-        .letterhead-logo-left,
-        .letterhead-logo-right {
-            height: 21mm;
-            max-width: 23mm;
-            object-fit: contain;
-            position: absolute;
-            top: 0;
-        }
-
+        @page { margin: 11mm 10mm {{ isset($verification) ? '24mm' : '12mm' }}; }
+        body { margin: 0; font-family: "DejaVu Sans", sans-serif; font-size: 8pt; line-height: 1.23; color: #17201b; }
+        .letterhead { position: relative; min-height: 18mm; padding: 0 23mm 2mm; margin-bottom: 3mm; border-bottom: 2pt double #17201b; text-align: center; }
+        .letterhead-logo-left, .letterhead-logo-right { position: absolute; top: 0; height: 16mm; max-width: 20mm; }
         .letterhead-logo-left { left: 1mm; }
         .letterhead-logo-right { right: 1mm; }
-
-        .letterhead-title {
-            font-family: "Times New Roman", Times, serif;
-            font-size: 14pt !important;
-            font-weight: bold;
-            line-height: 1.05;
-            margin: 0 23mm;
-        }
-
-        .letterhead-address {
-            font-family: "Times New Roman", Times, serif;
-            font-size: 10pt !important;
-            line-height: 1.1;
-            margin: .8mm 23mm 0;
-        }
-
-        .report-title {
-            margin: 0 0 4mm;
-            text-align: center;
-        }
-
-        .report-title h1 {
-            font-size: 13pt;
-            font-weight: 700;
-            margin: 0;
-            text-transform: uppercase;
-        }
-
-        .report-title p {
-            font-size: 9pt;
-            margin: 1mm 0 0;
-        }
-
-        .meta-table,
-        .grade-table,
-        .signature-table {
-            width: 100%;
-            border-collapse: collapse;
-        }
-
-        .meta-table {
-            margin-bottom: 10px;
-        }
-
-        .meta-table td {
-            padding: 2px 3px;
-            vertical-align: top;
-        }
-
-        .meta-label {
-            width: 115px;
-            font-weight: 700;
-        }
-
-        .meta-separator {
-            width: 10px;
-        }
-
-        .snapshot-box {
-            margin: 0 0 10px;
-            padding: 7px 8px;
-            border: 1px solid #9ca3af;
-            background: #f9fafb;
-        }
-
-        .snapshot-title {
-            margin-bottom: 4px;
-            font-weight: 700;
-            font-size: 9px;
-        }
-
-        .checksum {
-            font-family: DejaVu Sans Mono, monospace;
-            font-size: 7px;
-            word-break: break-all;
-        }
-
-        .grade-table {
-            table-layout: fixed;
-        }
-
-        .grade-table th,
-        .grade-table td {
-            border: 1px solid #374151;
-            padding: 4px 3px;
-            vertical-align: middle;
-        }
-
-        .grade-table th {
-            background: #f3f4f6;
-            text-align: center;
-            font-size: 8px;
-            font-weight: 700;
-        }
-
-        .grade-table td {
-            font-size: 8px;
-        }
-
-        .text-center {
-            text-align: center;
-        }
-
-        .text-left {
-            text-align: left;
-        }
-
-        .nowrap {
-            white-space: nowrap;
-        }
-
-        .description {
-            font-size: 7.5px;
-            line-height: 1.25;
-        }
-
-        .empty {
-            padding: 16px 6px !important;
-            text-align: center;
-            color: #6b7280;
-        }
-
-        .signature-table {
-            margin-top: 24px;
-            page-break-inside: avoid;
-        }
-
-        .signature-table td {
-            width: 50%;
-            padding: 0 28px;
-            text-align: center;
-            vertical-align: top;
-        }
-
-        .signature-space {
-            height: 52px;
-        }
-
-        .signature-name {
-            font-weight: 700;
-            text-decoration: underline;
-        }
-
-        .footer {
-            margin-top: 12px;
-            padding-top: 6px;
-            border-top: 1px solid #d1d5db;
-            font-size: 7px;
-            color: #4b5563;
-        }
-
-        .footer .checksum {
-            margin-top: 2px;
-        }
-
-        .verification-box {
-            width: 100%;
-            margin: 10px 0 12px;
-            border: 1px solid #9ca3af;
-            border-collapse: collapse;
-            page-break-inside: avoid;
-        }
-
-        .verification-box td {
-            padding: 8px;
-            vertical-align: middle;
-        }
-
-        .verification-qr {
-            width: 92px;
-            text-align: center;
-            border-right: 1px solid #d1d5db;
-        }
-
-        .verification-qr img {
-            width: 82px;
-            height: 82px;
-        }
-
-        .verification-code {
-            margin-top: 4px;
-            font-family: DejaVu Sans Mono, monospace;
-            font-size: 7px;
-            word-break: break-all;
-        }
-
-        .verification-url {
-            margin-top: 4px;
-            font-size: 7px;
-            word-break: break-all;
-            color: #4b5563;
-        }
+        .letterhead-title { font-size: 12pt; font-weight: bold; line-height: 1.12; }
+        .letterhead-address { font-size: 8pt; margin-top: 1mm; }
+        .report-title { text-align: center; margin-bottom: 3mm; }
+        .report-title h1 { font-size: 13pt; margin: 0; text-transform: uppercase; }
+        .report-title p { font-size: 8.5pt; margin: .6mm 0 0; }
+        .report-meta, .grade-table, .signature-table { width: 100%; border-collapse: collapse; }
+        .report-meta { margin-bottom: 2.5mm; }
+        .report-meta td { width: 50%; vertical-align: top; }
+        .align-right { text-align: right; }
+        .snapshot-box { margin-bottom: 3mm; padding: 1.5mm 2mm; border: .5pt solid #9daaa0; background: #f4f7f4; page-break-inside: avoid; }
+        .checksum { font-family: "DejaVu Sans Mono", monospace; font-size: 7pt; overflow-wrap: break-word; }
+        .continuation { page-break-before: always; }
+        .section-label { margin: 1mm 0 1.5mm; font-weight: bold; page-break-after: avoid; }
+        .grade-table { table-layout: fixed; font-size: 7.5pt; }
+        .grade-table thead { display: table-header-group; }
+        .grade-table tr { page-break-inside: avoid; }
+        .grade-table th, .grade-table td { border: .55pt solid #9aa79e; padding: .9mm .75mm; vertical-align: middle; text-align: center; overflow-wrap: break-word; }
+        .grade-table th { background: #e3ebe4; font-weight: bold; font-size: 7.2pt; line-height: 1.18; }
+        .grade-table tbody tr:nth-child(even) { background: #f5f7f5; }
+        .grade-table .weight { display: block; font-size: 6.8pt; font-weight: normal; margin-top: .5mm; }
+        .grade-table .text-left { text-align: left; }
+        .grade-table .description { text-align: left; vertical-align: top; white-space: pre-line; font-size: 7.2pt; }
+        .grade-table .final-score { font-weight: bold; }
+        .grade-table .empty { text-align: center; padding: 3mm; }
+        .signature-table { margin-top: 5mm; page-break-inside: avoid; }
+        .signature-table td { width: 50%; padding: 0 7mm; text-align: center; vertical-align: top; }
+        .signature-space { height: 13mm; }
+        .signature-name { font-weight: bold; text-decoration: underline; }
     </style>
 </head>
 
 <body>
 @include('reports.pdf.partials.verification-footer')
 @php
-    $items =
-        $selectedConfig?->items
-        ?? collect();
-
-    /*
-    |--------------------------------------------------------------------------
-    | SchoolDocumentSetting dibuat defensif karena penamaan field dapat berbeda
-    | antar revisi project. data_get() tidak menimbulkan error bila field belum
-    | tersedia.
-    |--------------------------------------------------------------------------
-    */
+    $items = $selectedConfig?->items ?? collect();
+    $widePaper = ($paper ?? 'a4') === 'a3';
+    $longHeaders = $items->contains(fn ($item) => collect(preg_split('/\s+/u', $item->factor?->name ?? 'Faktor'))
+        ->contains(fn ($word) => mb_strlen($word) > 9));
+    $limit = $widePaper ? ($longHeaders ? 10 : 15) : ($longHeaders ? 6 : 10);
+    $groupSize = (int) ceil(max(1, $items->count()) / max(1, ceil($items->count() / $limit)));
+    $groups = $items->isEmpty() ? collect([collect()]) : $items->chunk($groupSize);
+    $showNis = $showNis ?? true;
+    $showClassroom = $showClassroom ?? true;
+    $showDescription = $showDescription ?? true;
+    $showWeights = $showWeights ?? true;
+    $showSignatures = $showSignatures ?? true;
 
     $signatoryService = app(\App\Services\DocumentSignatoryService::class);
 
@@ -301,335 +107,117 @@
 @include('reports.pdf.lpj.partials.letterhead')
 
 <div class="report-title">
-    <h1>Rekap Nilai Ekstrakurikuler Pramuka</h1>
-    <p>
-        Tahun Ajaran {{ $academicYear?->name ?? '-' }}
-        @if ($semester)
-            | Semester {{ $semester->name }}
-        @endif
-    </p>
+    <h1>Rekapitulasi Nilai Kepramukaan</h1>
+    <p>Semester {{ $semester?->name ?? '-' }} Tahun Ajaran {{ $academicYear?->name ?? '-' }}</p>
 </div>
 
-<table class="meta-table">
+<table class="report-meta">
     <tr>
-        <td class="meta-label">
-            Tahun Ajaran
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ $academicYear?->name ?? '-' }}
-        </td>
-
-        <td class="meta-label">
-            Sumber Data
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ $reportSourceLabel ?? 'Data Berjalan' }}
-        </td>
+        <td>Kelas {{ $classroom?->name ?? 'Semua Kelas' }}</td>
+        <td class="align-right">Sumber data {{ $reportSourceLabel ?? 'Data Berjalan' }}</td>
     </tr>
-
     <tr>
-        <td class="meta-label">
-            Semester
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ $semester?->name ?? '-' }}
-        </td>
-
-        <td class="meta-label">
-            Dibuat Pada
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ $generatedAt?->format('d/m/Y H:i:s') ?? '-' }}
-        </td>
-    </tr>
-
-    <tr>
-        <td class="meta-label">
-            Kelas
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ $classroom?->name ?? 'Semua Kelas' }}
-        </td>
-
-        <td class="meta-label">
-            Jumlah Siswa
-        </td>
-
-        <td class="meta-separator">
-            :
-        </td>
-
-        <td>
-            {{ number_format($students->count()) }}
-        </td>
+        <td>Dibuat {{ $generatedAt->format('d/m/Y H:i') }}</td>
+        <td class="align-right">Jumlah peserta {{ number_format($students->count()) }} siswa</td>
     </tr>
 </table>
 
-@if (
-    ($reportSource ?? null) === 'snapshot'
-    &&
-    $selectedClosure
-)
+@if (($reportSource ?? null) === 'snapshot' && $selectedClosure)
     <div class="snapshot-box">
-        <div class="snapshot-title">
-            Snapshot Nilai Resmi
-        </div>
-
-        <table class="meta-table" style="margin-bottom: 0;">
-            <tr>
-                <td class="meta-label">
-                    Versi Snapshot
-                </td>
-
-                <td class="meta-separator">
-                    :
-                </td>
-
-                <td>
-                    v{{ $selectedClosure->version }}
-                </td>
-
-                <td class="meta-label">
-                    Dikunci Pada
-                </td>
-
-                <td class="meta-separator">
-                    :
-                </td>
-
-                <td>
-                    {{ $selectedClosure->locked_at?->format('d/m/Y H:i:s') ?? '-' }}
-                </td>
-            </tr>
-
-            <tr>
-                <td class="meta-label">
-                    Jumlah Snapshot
-                </td>
-
-                <td class="meta-separator">
-                    :
-                </td>
-
-                <td>
-                    {{ number_format($selectedClosure->snapshot_count) }}
-                </td>
-
-                <td class="meta-label">
-                    Versi Bobot Kehadiran
-                </td>
-
-                <td class="meta-separator">
-                    :
-                </td>
-
-                <td>
-                    {{ $selectedClosure->attendance_source_version ?? '-' }}
-                </td>
-            </tr>
-
-            <tr>
-                <td class="meta-label">
-                    Checksum SHA-256
-                </td>
-
-                <td class="meta-separator">
-                    :
-                </td>
-
-                <td colspan="4" class="checksum">
-                    {{ $selectedClosure->snapshot_checksum ?? '-' }}
-                </td>
-            </tr>
-        </table>
+        <strong>Snapshot Nilai Resmi v{{ $selectedClosure->version }}</strong>
+        | Dikunci {{ $selectedClosure->locked_at?->format('d/m/Y H:i:s') ?? '-' }}
+        | {{ number_format($selectedClosure->snapshot_count) }} siswa
+        | Versi bobot kehadiran {{ $selectedClosure->attendance_source_version ?? '-' }}
+        <div class="checksum">SHA-256 {{ $selectedClosure->snapshot_checksum ?? '-' }}</div>
     </div>
 @endif
 
-
-
-<table class="grade-table">
-    <thead>
-        <tr>
-            <th style="width: 28px;">
-                No.
-            </th>
-
-            <th style="width: 68px;">
-                NIS
-            </th>
-
-            <th style="width: 135px;">
-                Nama Siswa
-            </th>
-
-            <th style="width: 62px;">
-                Kelas
-            </th>
-
-            @foreach (
-                $items
-                as $item
-            )
-                <th>
-                    {{ $item->factor?->name ?? 'Faktor' }}
-
-                    <br>
-
-                    <span style="font-size: 7px; font-weight: 400;">
-                        {{ number_format(
-                            (float) $item->weight,
-                            2
-                        ) }}%
-                    </span>
-                </th>
-            @endforeach
-
-            <th style="width: 58px;">
-                Nilai Akhir
-            </th>
-
-            <th style="width: 48px;">
-                Predikat
-            </th>
-
-            <th style="width: 180px;">
-                Deskripsi
-            </th>
-        </tr>
-    </thead>
-
-    <tbody>
-        @forelse (
-            $students
-            as $student
-        )
-            @php
-                $enrollment =
-                    $student
-                        ->enrollments
-                        ->first();
-
-                $studentScores =
-                    $scores->get(
-                        $student->id,
-                        collect()
-                    );
-
-                $final =
-                    $finalGrades->get(
-                        $student->id
-                    );
-            @endphp
-
+@foreach ($groups as $group)
+    @php
+        $widths = match (true) {
+            $widePaper && ($items->count() > 10 || $longHeaders) => ['number' => 2.5, 'nis' => 5.5, 'name' => 16, 'classroom' => 4, 'final' => 5, 'grade' => 5, 'description' => 16],
+            $longHeaders && $group->count() > 3 => ['number' => 3, 'nis' => 7, 'name' => 17, 'classroom' => 5, 'final' => 5, 'grade' => 5, 'description' => 18],
+            default => ['number' => 3, 'nis' => 7, 'name' => 19, 'classroom' => 5, 'final' => 6, 'grade' => 6, 'description' => 20],
+        };
+        $componentBudget = 100 - array_sum($widths);
+        $showSummary = $loop->last;
+        $includeDescription = $showDescription && $showSummary;
+        foreach (['nis' => $showNis, 'classroom' => $showClassroom, 'description' => $includeDescription,
+            'final' => $showSummary, 'grade' => $showSummary] as $column => $visible) {
+            if (! $visible) {
+                if (! $showSummary && in_array($column, ['description', 'final', 'grade'], true)) {
+                    $componentBudget += $widths[$column];
+                } else {
+                    $widths['name'] += $widths[$column];
+                }
+                unset($widths[$column]);
+            }
+        }
+        $componentWidth = $group->isEmpty() ? 0 : min(12, $componentBudget / $group->count());
+        $extra = $componentBudget - $componentWidth * $group->count();
+        $widths['name'] += $includeDescription ? $extra * 0.45 : $extra;
+        if ($includeDescription) {
+            $widths['description'] += $extra * 0.55;
+        }
+        $columnCount = count($widths) + $group->count();
+    @endphp
+    @if ($groups->count() > 1)
+        <div class="section-label {{ $loop->first ? '' : 'continuation' }}">
+            Komponen {{ $loop->index * $groupSize + 1 }}-{{ $loop->index * $groupSize + $group->count() }} dari {{ $items->count() }}
+        </div>
+    @endif
+    <table class="grade-table">
+        <thead>
             <tr>
-                <td class="text-center">
-                    {{ $loop->iteration }}
-                </td>
-
-                <td class="text-center nowrap">
-                    {{ $student->nis ?? '-' }}
-                </td>
-
-                <td>
-                    {{ $student->name ?? '-' }}
-                </td>
-
-                <td class="text-center">
-                    {{ $enrollment?->classroom?->name ?? '-' }}
-                </td>
-
-                @foreach (
-                    $items
-                    as $item
-                )
-                    @php
-                        $score =
-                            $studentScores->get(
-                                $item->assessment_factor_id
-                            );
-                    @endphp
-
-                    <td class="text-center">
-                        @if (
-                            $score
-                            &&
-                            $score->score !== null
-                        )
-                            {{ number_format(
-                                (float) $score->score,
-                                2,
-                                ',',
-                                '.'
-                            ) }}
-                        @else
-                            -
+                <th style="width: {{ $widths['number'] }}%">No.</th>
+                @if ($showNis)<th style="width: {{ $widths['nis'] }}%">NIS</th>@endif
+                <th style="width: {{ $widths['name'] }}%">Nama Peserta Didik</th>
+                @if ($showClassroom)<th style="width: {{ $widths['classroom'] }}%">Kelas</th>@endif
+                @foreach ($group as $item)
+                    <th style="width: {{ $componentWidth }}%">
+                        {{ $item->factor?->name ?? 'Faktor '.$item->assessment_factor_id }}
+                        @if ($showWeights)
+                            <span class="weight">{{ rtrim(rtrim(number_format((float) $item->weight, 2, ',', '.'), '0'), ',') }}%</span>
                         @endif
-                    </td>
+                    </th>
                 @endforeach
-
-                <td class="text-center">
-                    @if (
-                        $final
-                        &&
-                        $final->final_score !== null
-                    )
-                        {{ number_format(
-                            (float) $final->final_score,
-                            2,
-                            ',',
-                            '.'
-                        ) }}
-                    @else
-                        -
+                @if ($showSummary)
+                    <th style="width: {{ $widths['final'] }}%">Nilai Akhir</th>
+                    <th style="width: {{ $widths['grade'] }}%">Predikat</th>
+                @endif
+                @if ($includeDescription)<th style="width: {{ $widths['description'] }}%">Deskripsi</th>@endif
+            </tr>
+        </thead>
+        <tbody>
+            @forelse ($students as $student)
+                @php
+                    $enrollment = $student->enrollments->first();
+                    $studentScores = $scores->get($student->id, collect());
+                    $final = $finalGrades->get($student->id);
+                @endphp
+                <tr>
+                    <td>{{ $loop->iteration }}</td>
+                    @if ($showNis)<td>{{ $student->nis ?? '-' }}</td>@endif
+                    <td class="text-left">{{ $student->name ?? '-' }}</td>
+                    @if ($showClassroom)<td>{{ $enrollment?->classroom?->name ?? '-' }}</td>@endif
+                    @foreach ($group as $item)
+                        @php($score = $studentScores->get($item->assessment_factor_id)?->score)
+                        <td>{{ $score !== null ? number_format((float) $score, 2, ',', '.') : '-' }}</td>
+                    @endforeach
+                    @if ($showSummary)
+                        <td class="final-score">{{ $final?->final_score !== null ? number_format((float) $final->final_score, 2, ',', '.') : '-' }}</td>
+                        <td>{{ $final?->letter_grade ?? '-' }}</td>
                     @endif
-                </td>
+                    @if ($includeDescription)<td class="description">{{ $final?->description ?? '-' }}</td>@endif
+                </tr>
+            @empty
+                <tr><td colspan="{{ $columnCount }}" class="empty">Tidak ada data siswa pada filter laporan yang dipilih.</td></tr>
+            @endforelse
+        </tbody>
+    </table>
+@endforeach
 
-                <td class="text-center">
-                    {{ $final?->letter_grade ?? '-' }}
-                </td>
-
-                <td class="description">
-                    {{ $final?->description ?? '-' }}
-                </td>
-            </tr>
-        @empty
-            <tr>
-                <td
-                    colspan="{{ 7 + $items->count() }}"
-                    class="empty"
-                >
-                    Tidak ada data siswa pada filter laporan yang dipilih.
-                </td>
-            </tr>
-        @endforelse
-    </tbody>
-</table>
-
+@if ($showSignatures)
 <table class="signature-table">
     <tr>
         <td>
@@ -671,23 +259,6 @@
     </tr>
 </table>
 
-<div class="footer">
-    Dokumen dibuat melalui SIMPRAM.
-
-    @if (
-        ($reportSource ?? null) === 'snapshot'
-        &&
-        $selectedClosure
-    )
-        Dokumen ini menggunakan Snapshot Nilai Resmi semester
-        versi {{ $selectedClosure->version }}.
-
-        <div class="checksum">
-            SHA-256:
-            {{ $selectedClosure->snapshot_checksum ?? '-' }}
-        </div>
-    @endif
-</div>
-
+@endif
 </body>
 </html>

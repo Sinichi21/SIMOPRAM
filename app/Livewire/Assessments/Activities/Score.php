@@ -4,13 +4,21 @@ namespace App\Livewire\Assessments\Activities;
 
 use App\Models\ActivityAssessment;
 use App\Models\ActivityAssessmentTarget;
+use App\Models\AssessmentConfig;
 use App\Services\ActivityAssessmentService;
 use App\Services\ActivityAssessmentWorkspace;
+use App\Services\SemesterClosureService;
+use App\Support\AutosaveChanges;
+use App\Support\SchoolContext;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 
 class Score extends Component
 {
+    #[Locked]
     public int $assessmentId;
 
     public ?int $selectedTargetId = null;
@@ -139,6 +147,63 @@ class Score extends Component
             ?? '';
 
         $this->resetValidation();
+    }
+
+    #[Renderless]
+    public function autosave(string $scope, int $targetId, array $changes, ActivityAssessmentService $service): array
+    {
+        $this->authorizeScoring();
+        abort_unless(app(SchoolContext::class)->id()
+            && $scope === AutosaveChanges::scope('activity', $this->assessmentId), 409);
+        $authorized = $this->assessment();
+
+        try {
+            return DB::transaction(function () use ($authorized, $targetId, $changes, $service): array {
+                if ($config = $service->resolveAssessmentConfig($authorized)) {
+                    AssessmentConfig::query()->lockForUpdate()->findOrFail($config->id);
+                }
+                $assessment = ActivityAssessment::query()->with('criteria', 'activity')->lockForUpdate()->findOrFail($authorized->id);
+                abort_unless($assessment->isPublished() && ! $assessment->is_special, 409);
+                if ($assessment->results_published_at !== null) {
+                    return ['error' => 'Hasil telah dipublikasikan. Batalkan publikasi untuk mengubah nilai.'];
+                }
+
+                $target = $assessment->targets()->with('scores')->lockForUpdate()->findOrFail($targetId);
+                $scores = $target->scores->pluck('score', 'activity_assessment_criterion_id')
+                    ->map(fn ($score): float => (float) $score)->all();
+                $current = $scores + ['notes' => $target->notes ?? ''];
+                $rules = $assessment->criteria->mapWithKeys(fn ($criterion): array => [
+                    $criterion->id => 'nullable|numeric|min:0|max:'.$criterion->max_score,
+                ])->all() + ['notes' => 'nullable|string|max:10000'];
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, $rules);
+
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+
+                if ($values !== []) {
+                    $merged = array_replace($current, $values);
+                    $notes = $merged['notes'];
+                    unset($merged['notes']);
+                    $target->setRelation('assessment', $assessment);
+                    $target = $service->saveTargetScores($target, $merged, $notes, allowIncomplete: true);
+
+                    if ($this->selectedTargetId === $targetId) {
+                        $this->scores = $target->scores->pluck('score', 'activity_assessment_criterion_id')->all();
+                        $this->notes = $target->notes ?? '';
+                    }
+                }
+
+                return [
+                    'savedAt' => now()->toIso8601String(),
+                    'result' => $target->assessed_at ? number_format($target->normalized_score, 2) : 'Belum Lengkap',
+                    'complete' => $target->assessed_at !== null,
+                    'values' => array_intersect_key(array_replace($current, $values), $changes),
+                ];
+            }, 3);
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
     }
 
     public function save(
@@ -464,6 +529,10 @@ class Score extends Component
                 'assessedCount' => $assessedCount,
 
                 'totalTargets' => $totalTargets,
+
+                'scoringLocked' => $assessment->results_published_at !== null
+                    || ($assessment->activity?->academic_year_id && $assessment->activity?->semester_id
+                        && app(SemesterClosureService::class)->isLocked($assessment->activity->academic_year_id, $assessment->activity->semester_id)),
 
                 'previewScore' => $this->previewNormalizedScore(
                     $assessment

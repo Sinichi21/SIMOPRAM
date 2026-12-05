@@ -8,6 +8,7 @@ use App\Http\Controllers\ActivityParticipantPortalController;
 use App\Http\Controllers\ActivityRegistrationController;
 use App\Http\Controllers\ComplaintController;
 use App\Http\Controllers\DocumentRecipientVerificationController;
+use App\Http\Controllers\FileReviewController;
 use App\Http\Controllers\GudepAchievementEvidenceController;
 use App\Http\Controllers\GudepCashEvidenceController;
 use App\Http\Controllers\GudepOfficerDocumentController;
@@ -62,6 +63,9 @@ use Illuminate\Support\Facades\Storage;
 */
 
 Route::get('/', [LandingPageController::class, 'index'])->name('home');
+Route::get('/berkas/pratinjau/{id}/{mode}', FileReviewController::class)
+    ->whereUuid('id')->whereIn('mode', ['review', 'download', 'inline'])
+    ->middleware(['auth', 'school', 'signed'])->name('file-review.show');
 Route::get('/validasi-penilaian/{code}', [ActivityAssessmentReportController::class, 'verify'])
     ->where('code', '[a-f0-9]{48}')->middleware('throttle:60,1')->name('assessment-reports.verify');
 Route::middleware(['auth', 'school'])->group(function () {

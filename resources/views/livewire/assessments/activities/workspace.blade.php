@@ -74,7 +74,7 @@
                                                 <flux:menu.item wire:click="selectImportForm({{ $form->id }})">Impor pendaftaran tervalidasi</flux:menu.item>
                                             @endif
                                             @if ($canPublish && $form->isPublished() && ! $form->archived_at)
-                                                <flux:menu.item wire:click="publishForm({{ $form->id }}, {{ $form->results_published_at ? 'false' : 'true' }})" wire:confirm="Ubah publikasi hasil form ini?">{{ $form->results_published_at ? 'Sembunyikan hasil' : 'Publikasikan hasil' }}</flux:menu.item>
+                                                <flux:menu.item :data-autosave-confirm="! $form->results_published_at && ! $global ? json_encode([\App\Support\AutosaveChanges::scope('activity', $form->id)]) : null" wire:click="publishForm({{ $form->id }}, {{ $form->results_published_at ? 'false' : 'true' }})" wire:confirm="Ubah publikasi hasil form ini?">{{ $form->results_published_at ? 'Sembunyikan hasil' : 'Publikasikan hasil' }}</flux:menu.item>
                                             @endif
                                             @if ($canUpdate && ! $form->archived_at)
                                                 <flux:menu.item wire:click="archive({{ $form->id }})" wire:confirm="Tandai form ini sebagai arsip internal?">Arsipkan</flux:menu.item>

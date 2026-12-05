@@ -4,8 +4,8 @@
     @if($errors->any())<div role="alert">@foreach($errors->all() as $error)<p>{{ $error }}</p>@endforeach</div>@endif
     <div class="flex flex-wrap gap-3">
         <flux:button :href="route('admin.activity-participants', $activity->id)">Daftar peserta</flux:button>
-        <flux:button :href="route('admin.activity-attendance.print', ['activityId'=>$activity->id,'search'=>$search,'role'=>$role,'attendance'=>$attendance,'blank'=>1])" target="_blank" rel="noopener noreferrer">Cetak form absensi</flux:button>
-        <flux:button :href="route('admin.activity-attendance.print', ['activityId'=>$activity->id,'search'=>$search,'role'=>$role,'attendance'=>$attendance,'blank'=>0])" target="_blank" rel="noopener noreferrer">Cetak rekap absensi</flux:button>
+        <flux:button :href="route('admin.activity-attendance.print', ['activityId'=>$activity->id,'review'=>1,'search'=>$search,'role'=>$role,'attendance'=>$attendance,'blank'=>1])" target="_blank" rel="noopener noreferrer">Cetak form absensi</flux:button>
+        <flux:button :href="route('admin.activity-attendance.print', ['activityId'=>$activity->id,'review'=>1,'search'=>$search,'role'=>$role,'attendance'=>$attendance,'blank'=>0])" target="_blank" rel="noopener noreferrer">Cetak rekap absensi</flux:button>
     </div>
     <flux:text>Absensi per orang untuk peserta aktif yang sudah divalidasi, termasuk pembina dan cadangan. Setiap agenda/subagenda memiliki absensi sendiri. Cetakan mengikuti pencarian dan filter, mencakup semua halaman.</flux:text>
     <div class="grid gap-4 sm:grid-cols-3">

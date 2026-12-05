@@ -14,6 +14,7 @@ use App\Models\ReportVerification;
 use App\Models\School;
 use App\Models\ScoutGroup;
 use App\Models\User;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Storage;
@@ -142,6 +143,25 @@ class GudepFinancePhaseFiveTest extends TestCase
             'amount' => 100000,
             'status' => 'draft',
         ]);
+    }
+
+    public function test_autosave_edits_the_cash_draft_without_posting(): void
+    {
+        [$school, $gudep, $year] = $this->context();
+        $draft = $this->cashEntry($school, $gudep, $year);
+        $scope = AutosaveChanges::scope('cash-draft', $draft->id);
+        $screen = Livewire::test(GudepFinance::class)->call('editCashDraft', $draft->id);
+
+        $screen->call('autosave', $scope, $draft->id, [
+            'cashAmount' => ['base' => 50000, 'value' => 62000],
+            'cashDescription' => ['base' => 'Iuran anggota', 'value' => 'Iuran November'],
+        ])->assertSet('cashAmount', '62000');
+        $this->assertDatabaseHas('gudep_cash_entries', ['id' => $draft->id, 'amount' => 62000, 'description' => 'Iuran November', 'status' => 'draft', 'posted_at' => null]);
+
+        $screen->call('postCash', $draft->id)->assertHasNoErrors()
+            ->call('autosave', $scope, $draft->id, ['cashAmount' => ['base' => 62000, 'value' => 70000]])
+            ->assertReturned(['error' => 'Transaksi harus berstatus draf agar dapat disimpan otomatis.']);
+        $this->assertDatabaseHas('gudep_cash_entries', ['id' => $draft->id, 'amount' => 62000, 'status' => 'posted']);
     }
 
     public function test_draft_can_be_edited_and_deleted_before_posting(): void

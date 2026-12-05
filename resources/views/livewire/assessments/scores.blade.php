@@ -1,4 +1,11 @@
-<div class="space-y-6">
+<div class="space-y-6" x-data="autosave" x-on:input="edit($event.target)"
+    x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()"
+    x-on:keydown.enter="focusNext($event)" x-on:paste="paste($event)">
+    @if ($selectedConfig && auth()->user()->can('assessments.scores.manage'))
+        <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('semester', $selectedConfig->id) }}">
+            <x-autosave-status />
+        </div>
+    @endif
     <flux:modal wire:model="showDescriptionEditor">
         <form wire:submit="saveDescription">
             <flux:heading>Edit Deskripsi Siswa</flux:heading>
@@ -49,7 +56,7 @@
             @can('assessments.calculate')
 
                 <button
-                    wire:click="refreshAttendanceScores"
+                    x-on:click="afterSave('refreshAttendanceScores')"
                     type="button"
                     class="rounded-lg border
                            border-zinc-300
@@ -60,10 +67,7 @@
 
 
                 <button
-                    wire:click="calculateAll"
-                    wire:confirm="
-                        Hitung nilai akhir seluruh siswa?
-                    "
+                    x-on:click="if (confirm('Hitung nilai akhir seluruh siswa?')) afterSave('calculateAll')"
                     type="button"
                     class="rounded-lg bg-zinc-900
                            px-4 py-2 text-sm
@@ -93,7 +97,7 @@
             </label>
 
             <select
-                wire:model.live="configId"
+                x-on:change="changeConfig($event.target)"
                 class="w-full rounded-lg
                        border border-zinc-300
                        px-3 py-2
@@ -107,7 +111,7 @@
 
                 @foreach ($configs as $config)
 
-                    <option value="{{ $config->id }}">
+                    <option value="{{ $config->id }}" @selected($config->id === $configId)>
                         {{ $config->name }}
 
                         @if ($config->is_active)
@@ -167,7 +171,12 @@
 
 
     @if ($selectedConfig)
-
+        <p class="text-sm text-zinc-500">
+            Siswa dinilai pada tampilan ini
+            <span data-assessed-count="{{ collect($finalGrades)->filter(fn ($grade) => $grade->calculated_at)->count() }}" data-assessed-total="{{ $students->count() }}">
+                {{ collect($finalGrades)->filter(fn ($grade) => $grade->calculated_at)->count() }} / {{ $students->count() }}
+            </span>
+        </p>
         <div
             class="overflow-x-auto
                    rounded-xl border
@@ -230,9 +239,7 @@
                             Predikat
                         </th>
 
-                        <th class="p-3">
-                            Aksi
-                        </th>
+
 
                     </tr>
 
@@ -252,7 +259,9 @@
 
 
                         <tr
-                            wire:key="score-student-{{ $student->id }}"
+                            wire:key="score-student-{{ $configId }}-{{ $student->id }}"
+                            data-assessed-record="{{ $student->id }}"
+                            data-assessed="{{ $final?->calculated_at ? 1 : 0 }}"
                             class="border-b
                                    border-zinc-100
                                    dark:border-zinc-800"
@@ -284,11 +293,14 @@
                                     @if (
                                         $automaticScore ||
                                         $item->factor->source_type
-                                        ===
-                                        'attendance' || (int) $selectedConfig->participation_factor_id === (int) $item->assessment_factor_id
+                                        !==
+                                        'manual' || (int) $selectedConfig->participation_factor_id === (int) $item->assessment_factor_id
                                     )
 
                                         <div
+                                            data-autosave-record="{{ $student->id }}"
+                                            data-autosave-weight="{{ $item->weight }}"
+                                            data-autosave-base='@json($automaticScore?->score ?? $scores[$student->id][$item->assessment_factor_id] ?? null)'
                                             class="rounded-lg
                                                    bg-zinc-100
                                                    px-3 py-2
@@ -317,14 +329,21 @@
                                     @else
 
                                         <input
-                                            wire:model="scores.{{ $student->id }}.{{ $item->assessment_factor_id }}"
+                                            data-autosave-record="{{ $student->id }}" data-autosave-field="{{ $item->assessment_factor_id }}"
+                                            data-autosave-weight="{{ $item->weight }}"
+                                            data-autosave-base='@json($scores[$student->id][$item->assessment_factor_id] ?? null)'
+                                            value="{{ $scores[$student->id][$item->assessment_factor_id] ?? '' }}"
+                                            aria-label="{{ $item->factor->name }} ? {{ $student->name }}"
+                                            @disabled($semesterLocked || ! auth()->user()->can('assessments.scores.manage'))
                                             type="number"
                                             min="0"
                                             max="100"
                                             step="0.01"
+                                            placeholder=" "
                                             class="w-28 rounded-lg
                                                    border
                                                    border-zinc-300
+                                                   placeholder-shown:bg-amber-50 dark:placeholder-shown:bg-amber-950/30
                                                    px-3 py-2
                                                    dark:border-zinc-700
                                                    dark:bg-zinc-800"
@@ -347,102 +366,21 @@
                             @endforeach
 
 
-                            <td class="p-3">
-
-                                @if ($final)
-
-                                    <span class="font-semibold">
-                                        {{ number_format(
-                                            $final->final_score,
-                                            2
-                                        ) }}
-                                    </span>
-
-                                @else
-
-                                    -
-
-                                @endif
-
+                            <td class="p-3 font-semibold" data-autosave-result="{{ $student->id }}" data-autosave-preview="{{ $student->id }}">
+                                {{ $final?->calculated_at ? number_format($final->final_score, 2) : 'Belum Lengkap' }}
                             </td>
-
-
                             <td class="p-3">
-
-                                @if ($final)
-
-                                    <div class="font-semibold">
-                                        {{ $final->letter_grade ?? '-' }}
+                                <div class="font-semibold" data-autosave-grade="{{ $student->id }}">{{ $final?->letter_grade ?? '?' }}</div>
+                                <div class="text-xs text-zinc-500" data-autosave-description="{{ $student->id }}">{{ $final?->description }}</div>
+                                @can('assessments.scores.manage')
+                                    <div data-autosave-description-action @if (! $final?->calculated_at) hidden @endif>
+                                        <flux:button size="sm" x-on:click="afterSave('editDescription', {{ $student->id }})">Edit Deskripsi</flux:button>
                                     </div>
-
-                                    <div class="text-xs text-zinc-500">
-                                        {{ $final->description }}
-                                    </div>
-                                    @can('assessments.scores.manage')
-                                        <flux:button size="sm" wire:click="editDescription({{ $student->id }})">Edit Deskripsi</flux:button>
-                                        @if ($final->manual_description !== null)
-                                            <flux:text>Deskripsi khusus siswa</flux:text>
-                                        @endif
-                                    @endcan
-
-                                @else
-
-                                    -
-
-                                @endif
-
+                                    @if ($final?->manual_description !== null)
+                                        <flux:text>Deskripsi khusus siswa</flux:text>
+                                    @endif
+                                @endcan
                             </td>
-
-
-                            <td class="p-3">
-
-                                <div class="flex flex-col gap-2">
-
-                                    @can('assessments.scores.manage')
-
-                                        <button
-                                            wire:click="
-                                                saveStudent(
-                                                    {{ $student->id }}
-                                                )
-                                            "
-                                            type="button"
-                                            class="rounded-lg
-                                                   border
-                                                   border-zinc-300
-                                                   px-3 py-1.5"
-                                        >
-                                            Simpan
-                                        </button>
-
-                                    @endcan
-
-
-                                    @can('assessments.calculate')
-
-                                        <button
-                                            wire:click="
-                                                calculateStudent(
-                                                    {{ $student->id }}
-                                                )
-                                            "
-                                            type="button"
-                                            class="rounded-lg
-                                                   bg-zinc-900
-                                                   px-3 py-1.5
-                                                   text-white
-                                                   dark:bg-white
-                                                   dark:text-zinc-900"
-                                        >
-                                            Hitung
-                                        </button>
-
-                                    @endcan
-
-                                </div>
-
-                            </td>
-
                         </tr>
 
                     @empty

@@ -5,6 +5,7 @@ use App\Models\Activity;
 use App\Models\Journal;
 use App\Models\School;
 use App\Models\User;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -21,6 +22,27 @@ function journalUploadActivity(): Activity
 
     return Activity::factory()->for($school)->create();
 }
+
+test('journal autosave creates a draft and rejects conflicting or published edits', function () {
+    $activity = journalUploadActivity();
+    $scope = AutosaveChanges::scope('journal', $activity->id);
+    $description = ['activity_description' => ['base' => '', 'value' => 'Latihan membaca peta.']];
+    $component = Livewire::test(Manage::class, ['activityId' => $activity->id]);
+
+    $component->call('autosave', $scope, $activity->id, $description)->assertHasNoErrors()
+        ->call('autosave', $scope, $activity->id, $description)->assertHasNoErrors();
+    $journal = Journal::query()->sole();
+    expect($journal->status)->toBe('draft');
+    expect($journal->activity_description)->toBe('Latihan membaca peta.');
+
+    $component->call('autosave', $scope, $activity->id, ['activity_description' => ['base' => '', 'value' => 'Perubahan lama']])
+        ->assertReturned(['conflicts' => ['activity_description' => 'Latihan membaca peta.']]);
+
+    $journal->update(['status' => 'published']);
+    $component->call('autosave', $scope, $activity->id, ['notes' => ['base' => '', 'value' => 'Catatan']])
+        ->assertReturned(['error' => 'Jurnal harus berstatus draft agar dapat disimpan otomatis.']);
+    expect($journal->fresh()->notes)->toBeNull();
+});
 
 test('journal saves confirmed images and documents once even with a repeated temporary reference', function () {
     Storage::fake('local');

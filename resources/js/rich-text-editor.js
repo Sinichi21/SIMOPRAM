@@ -3,6 +3,7 @@ document.addEventListener('alpine:init', () => {
         let editor;
         let unwatch;
         let disposed = false;
+        let toHtml;
         return {
             ready: false,
             failed: false,
@@ -12,7 +13,7 @@ document.addEventListener('alpine:init', () => {
             async init() {
                 await this.$nextTick();
                 if (disposed || !this.$refs.surface) return;
-                const toHtml = value => {
+                toHtml = value => {
                     if (/<(?:\/?[a-z][a-z0-9:-]*(?:\s|\/?>)|!--|!doctype)/i.test(value)) {
                         // The server supplies sanitized initial HTML. Tiptap also parses through its schema.
                         return value;
@@ -24,7 +25,7 @@ document.addEventListener('alpine:init', () => {
                 try {
                     const { createEditor } = await import('./rich-text-editor-kit.js');
                     if (disposed) return;
-                    const initial = this.$refs.initial.innerHTML;
+                    const initial = options.autosaveField ? toHtml(this.$refs.fallback.value) : this.$refs.initial.innerHTML;
                     editor = createEditor(options.placeholder, {
                         element: this.$refs.surface,
                         content: initial,
@@ -41,11 +42,12 @@ document.addEventListener('alpine:init', () => {
                         onTransaction: () => { this.revision++; },
                         onUpdate: ({ editor }) => {
                             const value = editor.isEmpty ? '' : editor.getHTML();
-                            if (options.model) this.$wire.$set(options.model, value, false);
+                            if (options.model && !options.autosaveField) this.$wire.$set(options.model, value, false);
                             if (this.$refs.fallback) this.$refs.fallback.value = value;
+                            if (options.autosaveField) this.$refs.fallback.dispatchEvent(new Event('input', { bubbles: true }));
                         },
                     });
-                    if (options.model) {
+                    if (options.model && !options.autosaveField) {
                         unwatch = this.$wire.$watch(options.model, value => {
                             const next = String(value ?? '');
                             if (next !== editor.getHTML() && !(next === '' && editor.isEmpty)) {
@@ -60,6 +62,10 @@ document.addEventListener('alpine:init', () => {
                     this.failed = true;
                     console.error('Editor teks gagal dimuat', error);
                 }
+            },
+
+            restoreAutosaveValue() {
+                if (editor) editor.commands.setContent(toHtml(this.$refs.fallback.value), { emitUpdate: false });
             },
 
             destroy() {

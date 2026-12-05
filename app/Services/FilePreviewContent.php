@@ -10,8 +10,8 @@ use ZipArchive;
 
 class FilePreviewContent
 {
-    /** @return string|array{sheet: ?string, rows: list<list<string>>}|null */
-    public function content(string $binary, string $filename): string|array|null
+    /** @return string|array{sheet: ?string, rows: list<list<string>>, sheets?: list<string>}|null */
+    public function content(string $binary, string $filename, ?string $worksheet = null): string|array|null
     {
         $extension = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
         if (strlen($binary) > 15 * 1024 * 1024) {
@@ -30,11 +30,12 @@ class FilePreviewContent
         if (! in_array($extension, ['docx', 'xls', 'xlsx'], true)) {
             return null;
         }
-        $path = tempnam(sys_get_temp_dir(), 'simpram-preview-');
-        if ($path === false) {
-            return null;
-        }
+        $path = null;
         try {
+            $path = tempnam(sys_get_temp_dir(), 'simpram-preview-');
+            if ($path === false) {
+                return null;
+            }
             file_put_contents($path, $binary);
             if (in_array($extension, ['docx', 'xlsx'], true)) {
                 $zip = new ZipArchive;
@@ -78,25 +79,30 @@ class FilePreviewContent
                     return $row <= 200 && Coordinate::columnIndexFromString($columnAddress) <= 52;
                 }
             });
-            $sheetNames = $reader->listWorksheetNames($path);
+            $sheetNames = array_slice($reader->listWorksheetNames($path), 0, 30);
             if ($sheetNames === []) {
                 return null;
             }
-            $reader->setLoadSheetsOnly([$sheetNames[0]]);
+            $selectedSheet = in_array($worksheet, $sheetNames, true) ? $worksheet : $sheetNames[0];
+            $reader->setLoadSheetsOnly([$selectedSheet]);
             $spreadsheet = $reader->load($path);
             try {
                 $sheet = $spreadsheet->getSheet(0);
                 $lastRow = min(200, $sheet->getHighestDataRow());
                 $lastColumn = Coordinate::stringFromColumnIndex(min(52, Coordinate::columnIndexFromString($sheet->getHighestDataColumn())));
 
-                return $this->table($sheet->rangeToArray("A1:{$lastColumn}{$lastRow}", null, false, false), $sheetNames[0]);
+                $table = $this->table($sheet->rangeToArray("A1:{$lastColumn}{$lastRow}", null, false, false), $selectedSheet);
+
+                return $table !== null && count($sheetNames) > 1 ? $table + ['sheets' => $sheetNames] : $table;
             } finally {
                 $spreadsheet->disconnectWorksheets();
             }
         } catch (\Throwable) {
             return null;
         } finally {
-            unlink($path);
+            if (is_string($path) && is_file($path)) {
+                @unlink($path);
+            }
         }
     }
 
@@ -111,13 +117,20 @@ class FilePreviewContent
         try {
             fwrite($stream, str_starts_with($binary, "\xEF\xBB\xBF") ? substr($binary, 3) : $binary);
             $delimiter = ',';
-            $mostColumns = 1;
+            $best = 0;
             foreach ([',', ';', "\t"] as $candidate) {
                 rewind($stream);
-                $columns = count(fgetcsv($stream, separator: $candidate, escape: '') ?: []);
-                if ($columns > $mostColumns) {
+                $widths = [];
+                for ($line = 0; $line < 12 && ($row = fgetcsv($stream, separator: $candidate, escape: '')) !== false; $line++) {
+                    $columns = count($row);
+                    if ($columns > 1) {
+                        $widths[$columns] = ($widths[$columns] ?? 0) + 1;
+                    }
+                }
+                $score = max($widths ?: [0]);
+                if ($score > $best) {
                     $delimiter = $candidate;
-                    $mostColumns = $columns;
+                    $best = $score;
                 }
             }
 

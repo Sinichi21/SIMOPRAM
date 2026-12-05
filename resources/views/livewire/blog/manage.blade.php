@@ -1,7 +1,8 @@
-<div class="mx-auto max-w-7xl space-y-6">
+<div class="mx-auto max-w-7xl space-y-6" x-data="autosave" x-on:input="edit($event.target)"
+    x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()" x-on:autosave:flush="flush()">
     <header class="app-page-heading flex flex-wrap items-center justify-between gap-3">
         <div><h1 class="text-2xl font-bold">{{ $schoolId ? 'Manajemen Blog Sekolah' : 'Manajemen Blog Global' }}</h1></div>
-        @if ($can('create'))<flux:button variant="primary" icon="plus" wire:click="edit">Tambah Artikel</flux:button>@endif
+        @if ($can('create'))<flux:button variant="primary" icon="plus" x-on:click="afterSave('edit')">Tambah Artikel</flux:button>@endif
     </header>
 
     @php
@@ -40,11 +41,22 @@
     </nav>
 
     @if ($editing)
+        @php($autosaveDraft = $post?->status === 'draft' && $can('update'))
         <section class="min-w-0 space-y-4 rounded-xl border border-zinc-200 p-4 dark:border-zinc-700">
             <h2 class="text-lg font-bold">{{ $post ? 'Edit Artikel' : 'Tambah Artikel' }}</h2>
-            <form wire:submit="save" class="space-y-4">
+            @if ($autosaveDraft)
+                <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('blog', $post->id) }}">
+                    <x-autosave-status />
+                </div>
+            @endif
+            <form x-on:submit.prevent="afterSave('save')" class="space-y-4">
                 <div class="grid gap-4 md:grid-cols-2">
-                    <flux:input label="Judul" wire:model="article.title" required maxlength="180" />
+                    @if ($autosaveDraft)
+                        <flux:input label="Judul" :value="$article['title'] ?? ''" required maxlength="180"
+                            :data-autosave-record="$post->id" data-autosave-field="title" :data-autosave-base="json_encode($article['title'] ?? '')" />
+                    @else
+                        <flux:input label="Judul" wire:model="article.title" required maxlength="180" />
+                    @endif
                     <flux:input label="Slug" wire:model="article.slug" placeholder="Dibuat berdasarkan judul" maxlength="180" />
                     <flux:select label="Kategori" wire:model="article.category_id">
                         <flux:select.option value="">Tanpa kategori</flux:select.option>
@@ -54,8 +66,15 @@
                         @foreach ($terms->where('kind', 'tag')->where('is_active', true) as $term)<flux:checkbox value="{{ $term->id }}" :label="$term->name" />@endforeach
                     </flux:checkbox.group>
                 </div>
-                <flux:textarea label="Ringkasan" wire:model="article.excerpt" rows="2" maxlength="500" />
-                <x-rich-text-editor wire:key="blog-editor-{{ $postId ?? 'new' }}" wire:model="article.content" label="Isi artikel" profile="full" required />
+                @if ($autosaveDraft)
+                    <flux:textarea label="Ringkasan" rows="2" maxlength="500" :data-autosave-record="$post->id"
+                        data-autosave-field="excerpt" :data-autosave-base="json_encode($article['excerpt'] ?? '')">{{ $article['excerpt'] ?? '' }}</flux:textarea>
+                @else
+                    <flux:textarea label="Ringkasan" wire:model="article.excerpt" rows="2" maxlength="500" />
+                @endif
+                <x-rich-text-editor wire:key="blog-editor-{{ $postId ?? 'new' }}-{{ count($post?->inline_media ?? []) }}"
+                    wire:model="article.content" label="Isi artikel" profile="full" required
+                    :autosave-record="$post?->id" :autosave-field="$autosaveDraft ? 'content' : null" :autosave-base="$post?->content" />
                 <div class="grid gap-4 md:grid-cols-2">
                     <div>
                         <x-file-upload model="image" label="Gambar utama" accept=".jpg,.jpeg,.png,.webp" :max-kb="5120" />
@@ -74,12 +93,12 @@
                 <p class="text-sm text-amber-800 dark:text-amber-300">Artikel terbit dapat dibaca masyarakat umum. Pastikan izin publikasi foto sudah diperoleh dan data pribadi siswa tidak dicantumkan.</p>
                 <div class="flex flex-wrap gap-2">
                     <flux:button data-upload-guard type="submit" variant="primary" wire:loading.attr="disabled" wire:target="save">{{ $post ? 'Perbarui Artikel' : 'Simpan Draft' }}</flux:button>
-                    <flux:button type="button" variant="ghost" wire:click="closeEditor">Tutup Editor</flux:button>
+                    <flux:button type="button" variant="ghost" x-on:click="afterSave('closeEditor')">Tutup Editor</flux:button>
                     @if ($post)<flux:button :href="route('blog.admin.preview', $post)" target="_blank" rel="noopener">Pratinjau tersimpan</flux:button>@endif
                 </div>
             </form>
             @if ($post)
-                <form wire:submit="insertImage" class="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-700">
+                <form x-on:submit.prevent="afterSave('insertImage')" class="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-700">
                     <h3 class="font-semibold">Gambar isi artikel</h3>
                     <p class="text-sm text-zinc-500">Penanda gambar ditambahkan di akhir isi. Pindahkan penanda sebagai satu paragraf, lalu simpan dan buka pratinjau.</p>
                     <div class="grid gap-3 md:grid-cols-2">
@@ -101,9 +120,9 @@
             @endif
             @if ($post && $can('publish') && $post->status !== 'archived')
                 <div class="flex flex-wrap items-end gap-2 border-t border-zinc-200 pt-3 dark:border-zinc-700">
-                    <flux:button data-upload-guard wire:click="changeStatus({{ $post->id }}, 'publish')" wire:confirm="Terbitkan versi yang terakhir disimpan?">Terbitkan</flux:button>
+                    <flux:button data-upload-guard x-on:click="if (confirm('Terbitkan versi yang terakhir disimpan?')) afterSave('changeStatus', {{ $post->id }}, 'publish')">Terbitkan</flux:button>
                     <flux:input type="datetime-local" label="Jadwal publikasi ({{ config('app.timezone') }})" wire:model="schedule" />
-                    <flux:button data-upload-guard wire:click="changeStatus({{ $post->id }}, 'schedule')" wire:confirm="Jadwalkan versi yang terakhir disimpan?">Jadwalkan Publikasi</flux:button>
+                    <flux:button data-upload-guard x-on:click="if (confirm('Jadwalkan versi yang terakhir disimpan?')) afterSave('changeStatus', {{ $post->id }}, 'schedule')">Jadwalkan Publikasi</flux:button>
                 </div>
             @endif
         </section>
@@ -168,7 +187,7 @@
                                 <div class="flex flex-wrap gap-1">
                                     <flux:button size="sm" :href="route('blog.admin.preview', $item)" target="_blank" rel="noopener">Pratinjau</flux:button>
                                     @if ($item->school_id === $schoolId)
-                                        @if ($can('update'))<flux:button size="sm" wire:click="edit({{ $item->id }})">Edit</flux:button>@endif
+                                        @if ($can('update'))<flux:button size="sm" x-on:click="afterSave('edit', {{ $item->id }})">Edit</flux:button>@endif
                                         @php($featured = $schoolId ? $item->featured_local : $item->featured_global)
                                         @if ($can('publish') && $item->isPublished())<flux:button size="sm" wire:click="changeStatus({{ $item->id }}, '{{ $featured ? 'unfeature' : 'feature' }}')">{{ $featured ? 'Lepas Featured' : 'Jadikan Featured' }}</flux:button>@endif
                                         @foreach (['unpublish' => 'Tarik', 'archive' => 'Arsipkan', 'delete' => 'Hapus'] as $action => $label)

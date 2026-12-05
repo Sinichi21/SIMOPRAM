@@ -5,6 +5,7 @@ use App\Livewire\Assessments\Scores;
 use App\Models\AcademicYear;
 use App\Models\ActivityAssessment;
 use App\Models\AssessmentConfig;
+use App\Models\AssessmentFactor;
 use App\Models\Classroom;
 use App\Models\School;
 use App\Models\ScoutLevel;
@@ -16,6 +17,7 @@ use App\Models\StudentScore;
 use App\Models\User;
 use App\Services\ActivityAssessmentService;
 use App\Services\AssessmentService;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Validation\ValidationException;
@@ -58,6 +60,93 @@ function memberSyncStudent(ScoutUnit $unit, string $nis, bool $active = true): S
 
     return $student;
 }
+
+test('activity autosave retains partial scores and synchronizes only complete results', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['assessment' => $assessment, 'unit' => $unit, 'config' => $config] = memberSyncAssessment();
+    $student = memberSyncStudent($unit, 'AUTOSAVE');
+    $target = $assessment->targets()->create(['scout_unit_id' => $unit->id]);
+    $target->members()->create(['student_id' => $student->id]);
+    $practice = $assessment->criteria()->create(['name' => 'Praktik', 'weight' => 60, 'max_score' => 10, 'sort_order' => 1]);
+    $theory = $assessment->criteria()->create(['name' => 'Teori', 'weight' => 40, 'max_score' => 20, 'sort_order' => 2]);
+    $scope = AutosaveChanges::scope('activity', $assessment->id);
+    $component = Livewire::test(Score::class, ['assessmentId' => $assessment->id]);
+
+    $zero = [$practice->id => ['base' => null, 'value' => 0]];
+    $component->call('autosave', $scope, $target->id, $zero)->assertHasNoErrors()->assertSet("scores.{$practice->id}", 0.0);
+    expect($target->fresh()->assessed_at)->toBeNull();
+    $this->assertDatabaseCount('student_scores', 0);
+
+    $component->call('autosave', $scope, $target->id, [$theory->id => ['base' => null, 'value' => 15]])->assertHasNoErrors();
+    expect($target->fresh()->normalized_score)->toBe(30.0);
+    $this->assertDatabaseHas('student_scores', ['assessment_config_id' => $config->id, 'student_id' => $student->id, 'score' => 30]);
+    expect($assessment->fresh()->results_published_at)->toBeNull();
+
+    $component->call('autosave', $scope, $target->id, $zero)->assertHasNoErrors();
+    $this->assertDatabaseCount('activity_assessment_scores', 2);
+    $this->assertDatabaseCount('assessment_audit_logs', 2);
+
+    $component->call('autosave', $scope, $target->id, [$practice->id => ['base' => 0, 'value' => null]])->assertHasNoErrors();
+    expect($target->fresh()->assessed_at)->toBeNull();
+    $this->assertDatabaseMissing('student_scores', ['assessment_config_id' => $config->id, 'student_id' => $student->id]);
+});
+
+test('semester autosave recalculates weighted grades and preserves a newer edit', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['unit' => $unit, 'config' => $config] = memberSyncAssessment();
+    $factor = AssessmentFactor::factory()->create(['school_id' => $config->school_id]);
+    $config->items()->delete();
+    $config->items()->create(['assessment_factor_id' => $factor->id, 'weight' => 100, 'sort_order' => 1]);
+    $student = memberSyncStudent($unit, 'AUTOGRADE');
+    $classroom = Classroom::query()->create(['name' => 'Kelas 1', 'grade' => 1, 'is_active' => true]);
+    $student->enrollments()->create(['academic_year_id' => $config->academic_year_id, 'classroom_id' => $classroom->id, 'status' => 'active']);
+    $scope = AutosaveChanges::scope('semester', $config->id);
+    $component = Livewire::test(Scores::class);
+
+    $component->call('autosave', $scope, $student->id, [$factor->id => ['base' => null, 'value' => 80]])->assertHasNoErrors();
+    $this->assertDatabaseHas('final_grades', ['assessment_config_id' => $config->id, 'student_id' => $student->id, 'final_score' => 80]);
+
+    $component->call('autosave', $scope, $student->id, [$factor->id => ['base' => null, 'value' => 55]])
+        ->assertReturned(['conflicts' => [$factor->id => 80.0]]);
+    $this->assertDatabaseHas('student_scores', ['student_id' => $student->id, 'score' => 80]);
+
+    $component->call('autosave', $scope, $student->id, [$factor->id => ['base' => 80, 'value' => 55]])->assertHasNoErrors();
+    $this->assertDatabaseHas('final_grades', ['student_id' => $student->id, 'final_score' => 55]);
+});
+
+test('activity autosave rejects invalid, published, locked, and unauthorized edits', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['assessment' => $assessment, 'unit' => $unit, 'config' => $config] = memberSyncAssessment();
+    $target = $assessment->targets()->create(['scout_unit_id' => $unit->id]);
+    $criterion = $assessment->criteria()->create(['name' => 'Praktik', 'weight' => 100, 'max_score' => 10, 'sort_order' => 1]);
+    $scope = AutosaveChanges::scope('activity', $assessment->id);
+    $component = Livewire::test(Score::class, ['assessmentId' => $assessment->id]);
+    $change = [$criterion->id => ['base' => null, 'value' => 10]];
+
+    $component->call('autosave', $scope, $target->id, [$criterion->id => ['base' => null, 'value' => 11]])
+        ->assertReturned(['error' => __('validation.max.numeric', ['attribute' => 'isian', 'max' => 10])]);
+    $assessment->update(['results_published_at' => now()]);
+    $component->call('autosave', $scope, $target->id, $change)
+        ->assertReturned(['error' => 'Hasil telah dipublikasikan. Batalkan publikasi untuk mengubah nilai.']);
+
+    $assessment->update(['results_published_at' => null]);
+    $other = ActivityAssessment::factory()->team()->published()->create(['school_id' => School::factory()->create()->id]);
+    $foreignTarget = $other->targets()->create(['school_id' => $other->school_id]);
+    expect(fn () => $component->update(calls: [
+        ['method' => 'autosave', 'params' => [$scope, $foreignTarget->id, $change], 'path' => ''],
+    ]))->toThrow(ModelNotFoundException::class);
+
+    SemesterClosure::query()->create([
+        'academic_year_id' => $config->academic_year_id, 'semester_id' => $config->semester_id,
+        'assessment_config_id' => $config->id, 'status' => 'locked', 'locked_at' => now(),
+    ]);
+    $component->call('autosave', $scope, $target->id, $change)
+        ->assertReturned(['error' => 'Semester telah dikunci. Buka kembali semester terlebih dahulu untuk melakukan perubahan data penilaian.']);
+
+    $this->actingAs(User::factory()->create(['system_role' => 'user']));
+    $component->call('autosave', $scope, $target->id, $change)->assertForbidden();
+    $this->assertDatabaseCount('activity_assessment_scores', 0);
+});
 
 test('scorer can add late members to a scored team without changing scores or duplicating recipients', function () {
     $this->actingAs(User::factory()->create(['system_role' => 'super_admin', 'is_active' => true]));
@@ -128,7 +217,7 @@ test('semester scores display saved activity scores as locked values', function 
         ->assertSet("scores.{$student->id}.{$assessment->assessment_factor_id}", 82.0)
         ->assertSee('82.00')
         ->assertSee('Terkunci · Penilaian kegiatan')
-        ->assertDontSeeHtml('wire:model="scores.'.$student->id.'.'.$assessment->assessment_factor_id.'"');
+        ->assertDontSeeHtml('data-autosave-record="'.$student->id.'" data-autosave-field="'.$assessment->assessment_factor_id.'"');
 });
 
 test('member synchronization rejects an empty team', function () {

@@ -1,4 +1,9 @@
-<div class="space-y-6">
+<div class="space-y-6" x-data="autosave" x-on:input="edit($event.target)"
+    x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()"
+    x-on:keydown.enter="focusNext($event)" x-on:paste="paste($event)">
+    <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('activity', $assessment->id) }}">
+        <x-autosave-status />
+    </div>
 
     {{-- HEADER --}}
 
@@ -127,8 +132,8 @@
                 </div>
 
                 <div
-                    class="mt-1 text-xl
-                           font-semibold"
+                    data-assessed-count="{{ $assessedCount }}" data-assessed-total="{{ $totalTargets }}"
+                    class="mt-1 text-xl font-semibold"
                 >
                     {{ $assessedCount }}
                     /
@@ -153,6 +158,7 @@
             @endphp
 
             <div
+                data-assessed-percent
                 class="text-sm font-medium"
             >
                 {{ number_format(
@@ -173,7 +179,7 @@
                 class="h-full rounded-full
                        bg-zinc-900
                        dark:bg-white"
-                style="width: {{ $progress }}%"
+                data-assessed-bar style="width: {{ $progress }}%"
             ></div>
         </div>
 
@@ -250,7 +256,7 @@
                     <button
                         type="button"
                         wire:key="target-{{ $target->id }}"
-                        wire:click="selectTarget({{ $target->id }})"
+                        x-on:click="afterSave('selectTarget', {{ $target->id }})"
                         class="flex w-full
                                items-start
                                justify-between
@@ -307,37 +313,11 @@
                         </div>
 
 
-                        @if (
-                            $target->assessed_at
-                        )
-
-                            <div
-                                class="shrink-0
-                                       rounded-full
-                                       bg-green-100
-                                       px-2 py-1
-                                       text-xs font-medium
-                                       text-green-700
-                                       dark:bg-green-950
-                                       dark:text-green-300"
-                            >
-                                {{ number_format(
-                                    $target->normalized_score,
-                                    2
-                                ) }}
-                            </div>
-
-                        @else
-
-                            <div
-                                class="shrink-0
-                                       text-xs
-                                       text-zinc-400"
-                            >
-                                Belum
-                            </div>
-
-                        @endif
+                        <div class="shrink-0 text-xs text-zinc-500"
+                            data-assessed-record="{{ $target->id }}" data-assessed="{{ $target->assessed_at ? 1 : 0 }}"
+                            data-autosave-result="{{ $target->id }}">
+                            {{ $target->assessed_at ? number_format($target->normalized_score, 2) : 'Belum Lengkap' }}
+                        </div>
 
                     </button>
 
@@ -364,10 +344,7 @@
 
             @if ($selectedTarget)
 
-                <form
-                    wire:submit="save"
-                    class="space-y-6"
-                >
+                <div class="space-y-6" wire:key="score-target-{{ $selectedTarget->id }}">
 
                     <section
                         class="rounded-xl border
@@ -456,10 +433,7 @@
                                            text-2xl
                                            font-semibold"
                                 >
-                                    {{ number_format(
-                                        $previewScore,
-                                        2
-                                    ) }}
+                                    <span data-autosave-result="{{ $selectedTarget->id }}" data-autosave-preview="{{ $selectedTarget->id }}" data-autosave-clamp>{{ $selectedTarget->assessed_at ? number_format($previewScore, 2) : 'Belum Lengkap' }}</span>
                                 </div>
                             </div>
 
@@ -496,7 +470,7 @@
                                 </p>
                                 <button
                                     type="button"
-                                    wire:click="syncMembers"
+                                    x-on:click="afterSave('syncMembers')"
                                     wire:confirm="Tambahkan anggota aktif regu yang belum tercantum sebagai penerima nilai kegiatan ini? Pastikan mereka memang mengikuti kegiatan. Nilai yang sudah disimpan tetap dipertahankan."
                                     wire:loading.attr="disabled"
                                     wire:target="syncMembers"
@@ -649,14 +623,22 @@
 
                                             <input
                                                 type="number"
-                                                wire:model.live.debounce.300ms="scores.{{ $criterion->id }}"
+                                                data-autosave-record="{{ $selectedTarget->id }}"
+                                                data-autosave-field="{{ $criterion->id }}"
+                                                data-autosave-weight="{{ $criterion->weight }}"
+                                                data-autosave-base='@json(isset($scores[$criterion->id]) ? (float) $scores[$criterion->id] : null)'
+                                                value="{{ $scores[$criterion->id] ?? '' }}"
+                                                aria-label="{{ $criterion->name }}"
+                                                @disabled($scoringLocked)
                                                 min="0"
                                                 max="{{ $criterion->max_score }}"
                                                 step="0.01"
+                                                placeholder=" "
                                                 class="w-full rounded-lg
                                                        border
                                                        border-zinc-300
                                                        bg-white
+                                                       placeholder-shown:bg-amber-50 dark:placeholder-shown:bg-amber-950/30
                                                        px-3 py-2
                                                        text-right
                                                        dark:border-zinc-700
@@ -708,7 +690,11 @@
                         </label>
 
                         <textarea
-                            wire:model="notes"
+                            data-autosave-record="{{ $selectedTarget->id }}"
+                            data-autosave-field="notes"
+                            data-autosave-base="{{ json_encode($notes) }}"
+                            maxlength="10000"
+                            @disabled($scoringLocked)
                             rows="4"
                             class="mt-2 w-full
                                    rounded-lg border
@@ -716,50 +702,12 @@
                                    bg-white px-3 py-2
                                    dark:border-zinc-700
                                    dark:bg-zinc-950"
-                        ></textarea>
+                        >{{ $notes }}</textarea>
 
                     </section>
 
 
-                    @can(
-                        'activity_assessments.score'
-                    )
-
-                        <div
-                            class="flex justify-end"
-                        >
-                            <button
-                                type="submit"
-                                wire:loading.attr="disabled"
-                                wire:target="save"
-                                class="rounded-lg
-                                       bg-zinc-900
-                                       px-6 py-2.5
-                                       text-sm font-medium
-                                       text-white
-                                       disabled:opacity-50
-                                       dark:bg-white
-                                       dark:text-zinc-900"
-                            >
-                                <span
-                                    wire:loading.remove
-                                    wire:target="save"
-                                >
-                                    Simpan Nilai
-                                </span>
-
-                                <span
-                                    wire:loading
-                                    wire:target="save"
-                                >
-                                    Menyimpan...
-                                </span>
-                            </button>
-                        </div>
-
-                    @endcan
-
-                </form>
+                </div>
 
             @else
 

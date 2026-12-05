@@ -7,6 +7,7 @@ use App\Models\BlogTerm;
 use App\Models\School;
 use App\Models\User;
 use App\Services\BlogService;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -45,6 +46,26 @@ test('global draft saves through the CMS, sanitizes HTML and publishes independe
     $component->call('changeStatus', $post->id, 'publish')->assertHasNoErrors();
 
     $this->get($post->publicUrl())->assertOk()->assertSee('<strong>Artikel</strong>', false)->assertDontSee('removed()');
+});
+
+test('autosave uses the existing blog draft revision and refuses published content', function () {
+    $user = blogActor();
+    $component = Livewire::actingAs($user)->test(Manage::class, ['global' => true])
+        ->call('edit')->set('article.title', 'Kabar Pramuka')->set('article.content', '<p>Awal</p>')
+        ->call('save')->assertHasNoErrors();
+    $post = BlogPost::query()->sole();
+    $scope = AutosaveChanges::scope('blog', $post->id);
+
+    $component->call('autosave', $scope, $post->id, ['content' => ['base' => '<p>Awal</p>', 'value' => '<p>Baru</p><script>removed()</script>']])
+        ->assertSet('article.content', '<p>Baru</p>');
+    expect($post->fresh()->status)->toBe('draft');
+    expect($post->fresh()->revision)->toBe(2);
+    $this->get($post->publicUrl())->assertNotFound();
+
+    $component->call('changeStatus', $post->id, 'publish')->assertHasNoErrors()
+        ->call('autosave', $scope, $post->id, ['title' => ['base' => 'Kabar Pramuka', 'value' => 'Perubahan publik']])
+        ->assertReturned(['error' => 'Artikel harus berstatus draft agar dapat disimpan otomatis.']);
+    expect($post->fresh()->title)->toBe('Kabar Pramuka');
 });
 
 test('tenant grants cannot create globally or publish without permission', function () {

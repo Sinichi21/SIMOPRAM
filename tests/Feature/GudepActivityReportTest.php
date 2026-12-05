@@ -11,6 +11,7 @@ use App\Models\GudepFinancialReport;
 use App\Models\School;
 use App\Models\ScoutGroup;
 use App\Models\User;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -30,6 +31,22 @@ function specialLpjContext(): array
 
     return [$school, $gudep, $year, $activity];
 }
+
+test('activity report autosaves sanitized section narrative while keeping draft and section status', function () {
+    [$school, , , $activity] = specialLpjContext();
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']))->withSession(['active_school_id' => $school->id]);
+    $screen = Livewire::test(GudepActivityReportEditor::class, ['activity' => $activity->id])
+        ->call('createReport')->assertHasNoErrors();
+    $report = GudepActivityReport::query()->sole();
+    $scope = AutosaveChanges::scope('activity-lpj', $report->id);
+
+    $screen->call('autosave', $scope, 0, ['narrative' => ['base' => '', 'value' => '<p>Narasi</p><script>alert(1)</script>']])
+        ->assertSet('narrative', '<p>Narasi</p>');
+
+    expect($report->fresh()->sections[0]['narrative'])->toBe('<p>Narasi</p>');
+    expect($report->fresh()->sections[0]['status'])->toBe($report->sections[0]['status']);
+    expect($report->fresh()->status)->toBe('draft');
+});
 
 test('special activity report preserves manual text through source sync and approves activities without spending', function () {
     [$school, $gudep, $year, $activity] = specialLpjContext();

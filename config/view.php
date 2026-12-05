@@ -8,5 +8,5 @@ return [
     // The deploy script creates this directory only inside an extracted release.
     'compiled' => is_dir($releaseCompiledViews)
         ? $releaseCompiledViews
-        : env('VIEW_COMPILED_PATH', realpath(storage_path('framework/views'))),
+        : env('VIEW_COMPILED_PATH', storage_path('framework/views')),
 ];

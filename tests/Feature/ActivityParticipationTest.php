@@ -15,6 +15,7 @@ use App\Models\User;
 use App\Services\ActivityParticipationService;
 use App\Services\AssessmentService;
 use App\Services\StudentScoreWriter;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
@@ -64,6 +65,21 @@ test('participation form saves points and exposes the semester recap', function 
         ->set('entries.'.$student->id.'.points', 20)->call('save')->assertHasNoErrors()->assertSee('40.00');
 
     $this->assertDatabaseHas('student_scores', ['assessment_config_id' => $config->id, 'student_id' => $student->id, 'score' => 40]);
+});
+
+test('participation autosave uses the configured target and recalculates the semester grade', function () {
+    extract(participationContext());
+    $config->update(['participation_factor_id' => $factor->id, 'participation_target_points' => 40]);
+    $scope = AutosaveChanges::scope('participation', $activity->id.'-'.$config->id);
+    $change = ['points' => ['base' => 0, 'value' => 12]];
+
+    Livewire::test(Participation::class, ['activityId' => $activity->id])
+        ->call('autosave', $scope, $student->id, $change)->assertHasNoErrors()
+        ->call('autosave', $scope, $student->id, $change)->assertHasNoErrors();
+
+    $this->assertDatabaseCount('activity_participations', 1);
+    $this->assertDatabaseHas('final_grades', ['student_id' => $student->id, 'final_score' => 30]);
+    expect($config->fresh()->participation_target_points)->toBe(40.0);
 });
 
 test('participation searches eligible students by name or identifier', function (string $search) {
@@ -195,9 +211,9 @@ test('semester input locks activity scores while saving other manual factors', f
     ]);
 
     Livewire::test(Scores::class)
-        ->assertDontSeeHtml('wire:model="scores.'.$student->id.'.'.$factor->id.'"')
+        ->assertDontSeeHtml('data-autosave-record="'.$student->id.'" data-autosave-field="'.$factor->id.'"')
         ->assertSee('Terkunci · Penilaian kegiatan')
-        ->assertSeeHtml('wire:model="scores.'.$student->id.'.'.$manualFactor->id.'"')
+        ->assertSeeHtml('data-autosave-record="'.$student->id.'" data-autosave-field="'.$manualFactor->id.'"')
         ->set('scores.'.$student->id.'.'.$factor->id, 99)
         ->set('scores.'.$student->id.'.'.$manualFactor->id, 75)
         ->call('saveStudent', $student->id)->assertHasNoErrors();
@@ -228,7 +244,7 @@ test('semester input locks activity scores while saving other manual factors', f
 test('semester input rechecks sources that arrive after the form was opened', function () {
     extract(participationContext());
     $component = Livewire::test(Scores::class)
-        ->assertSeeHtml('wire:model="scores.'.$student->id.'.'.$factor->id.'"');
+        ->assertSeeHtml('data-autosave-record="'.$student->id.'" data-autosave-field="'.$factor->id.'"');
     StudentScore::query()->create([
         'assessment_config_id' => $config->id, 'student_id' => $student->id,
         'assessment_factor_id' => $factor->id, 'score' => 65, 'source' => 'activity_assessment',
@@ -236,7 +252,7 @@ test('semester input rechecks sources that arrive after the form was opened', fu
 
     $component->set('scores.'.$student->id.'.'.$factor->id, 99)
         ->call('saveStudent', $student->id)->assertHasNoErrors()
-        ->assertDontSeeHtml('wire:model="scores.'.$student->id.'.'.$factor->id.'"');
+        ->assertDontSeeHtml('data-autosave-record="'.$student->id.'" data-autosave-field="'.$factor->id.'"');
 
     $this->assertDatabaseHas('student_scores', [
         'student_id' => $student->id, 'assessment_factor_id' => $factor->id,
@@ -261,7 +277,7 @@ test('activity scores do not lock another students manual score for the same fac
     ]);
 
     Livewire::test(Scores::class)
-        ->assertSeeHtml('wire:model="scores.'.$manualStudent->id.'.'.$factor->id.'"')
+        ->assertSeeHtml('data-autosave-record="'.$manualStudent->id.'" data-autosave-field="'.$factor->id.'"')
         ->set('scores.'.$manualStudent->id.'.'.$factor->id, 70)
         ->call('saveStudent', $manualStudent->id)->assertHasNoErrors();
 

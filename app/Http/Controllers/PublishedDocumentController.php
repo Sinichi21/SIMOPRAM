@@ -300,7 +300,13 @@ class PublishedDocumentController extends Controller
         abort_if($verification->isRevoked(), 409, 'Dokumen telah dicabut dan tidak dapat diunduh ulang.');
 
         $binary = $service->archivedPdfBinary($verification);
-        $service->recordRedownload($verification);
+        if ($request->boolean('review') && ! $request->boolean('download')) {
+            $request->attributes->set('file-preview.archive', $verification->code);
+            $request->attributes->set('file-preview.title', $verification->title);
+            $request->attributes->set('file-preview.permission', ['report_verifications.view', 'reports.export']);
+        } else {
+            $service->recordRedownload($verification);
+        }
         $filename = $verification->file_name ?: 'dokumen-'.$verification->code.'.pdf';
 
         return response($binary, 200, [

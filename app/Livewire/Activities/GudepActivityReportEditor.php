@@ -9,6 +9,7 @@ use App\Services\Documents\OfficialDocumentPublisher;
 use App\Services\GudepActivityReportService;
 use App\Services\ReportVerificationService;
 use App\Services\RichText;
+use App\Support\AutosaveChanges;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -145,6 +147,48 @@ class GudepActivityReportEditor extends Component
         $this->narrative = $section['narrative'];
         $this->sectionStatus = $section['status'];
         $this->resetValidation();
+    }
+
+    #[Renderless]
+    public function autosave(string $scope, int $index, array $changes, GudepActivityReportService $service): array
+    {
+        Gate::authorize('activities.update');
+        abort_unless($this->reportId && $scope === AutosaveChanges::scope('activity-lpj', $this->reportId), 409);
+
+        try {
+            return DB::transaction(function () use ($index, $changes, $service): array {
+                $report = $service->reports($service->activity($this->activityId))->lockForUpdate()->findOrFail($this->reportId);
+                $service->assertDraft($report);
+                $sections = $report->sections;
+                $section = $sections[$index] ?? null;
+                abort_unless($section, 404);
+                $current = ['narrative' => $section['narrative'] ?? ''];
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, ['narrative' => RichText::rules(10000)]);
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+
+                $narrative = $current['narrative'];
+                if ($values !== []) {
+                    $narrative = RichText::stored($values['narrative']) ?? '';
+                    if ($section['status'] === 'complete' && $section['source'] === null && $narrative === '') {
+                        return ['error' => 'Isi narasi untuk bagian lengkap yang tidak memiliki sumber otomatis.'];
+                    }
+                    if ($narrative !== $current['narrative']) {
+                        $sections[$index]['narrative'] = $narrative;
+                        $report->update(['sections' => $sections]);
+                        $service->record($report, 'updated', 'Narasi bagian LPJ Kegiatan Khusus disimpan.');
+                    }
+                }
+                if ($this->sectionIndex === $index) {
+                    $this->narrative = $narrative;
+                }
+
+                return ['savedAt' => now()->toIso8601String(), 'values' => ['narrative' => $narrative]];
+            }, 3);
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
     }
 
     public function saveSection(GudepActivityReportService $service): void
