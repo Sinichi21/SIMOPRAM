@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AcademicYear;
 use App\Models\Activity;
 use App\Models\Coach;
+use App\Models\JournalAttachment;
 use App\Models\SchoolDocumentSetting;
 use App\Models\ScoutGroup;
 use App\Models\Semester;
@@ -910,10 +911,10 @@ class LpjReportService
     private function setAttachmentPaths(Collection $activities): void
     {
         $activities->each(function (Activity $activity): void {
-            $activity->journal?->attachments->each(function ($attachment): void {
+            $activity->journal?->attachments->each(function (JournalAttachment $attachment): void {
                 $isImage = str_starts_with((string) $attachment->mime_type, 'image/');
                 $localPath = $isImage
-                    ? $this->localImagePath($attachment->path)
+                    ? $this->localImagePath($attachment->path, $attachment->storageDisk())
                     : null;
 
                 $attachment->setAttribute('pdf_path', $localPath);
@@ -1033,10 +1034,16 @@ class LpjReportService
             : null;
     }
 
-    private function localImagePath(?string $path): ?string
+    private function localImagePath(?string $path, string $diskName = 'public'): ?string
     {
         if (! $path) {
             return null;
+        }
+
+        if ($diskName === 'local') {
+            $disk = Storage::disk('local');
+
+            return $disk->exists($path) ? $disk->path($path) : null;
         }
 
         $normalized = ltrim($path, '/');

@@ -331,6 +331,7 @@ test('monthly LPJ rejects a month outside the semester', function () {
 
 test('routine LPJ groups monthly attendance and documentation by routine session', function () {
     Storage::fake('public');
+    Storage::fake('local');
 
     $siaga = ScoutLevel::query()->create([
         'code' => 'siaga-lpj',
@@ -429,15 +430,19 @@ test('routine LPJ groups monthly attendance and documentation by routine session
         ]);
 
         if ($start->day === 4) {
-            $path = 'lpj/session-'.$sessionNo.'.png';
-            Storage::disk('public')->put($path, 'fake-image');
+            $disk = $sessionNo === 1 ? 'public' : 'local';
+            $path = $sessionNo === 1
+                ? 'lpj/session-1.png'
+                : "journal-uploads/{$journal->school_id}/{$journal->id}/test-upload/session-2.png";
+            $photo = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1sQAAAAASUVORK5CYII=');
+            Storage::disk($disk)->put($path, $photo);
             JournalAttachment::query()->create([
                 'journal_id' => $journal->id,
                 'uploaded_by' => $this->user->id,
                 'original_name' => 'dokumentasi-sesi-'.$sessionNo.'.png',
                 'path' => $path,
                 'mime_type' => 'image/png',
-                'size_bytes' => 10,
+                'size_bytes' => strlen($photo),
             ]);
         }
 
@@ -472,7 +477,9 @@ test('routine LPJ groups monthly attendance and documentation by routine session
         ->and($sessionOne['documentation'])->toHaveCount(1)
         ->and($sessionTwo['documentation'])->toHaveCount(1)
         ->and($sessionOne['documentation']->first()['attachments']->first()->pdf_src)
-        ->toContain('data:image/png;base64,')
+        ->toStartWith('data:image/')
+        ->and($sessionTwo['documentation']->first()['attachments']->first()->pdf_src)
+        ->toStartWith('data:image/')
         ->and($html)->toContain(
             'SESI 1 - SIAGA LPJ',
             'SESI 2 - PENGGALANG LPJ',
