@@ -722,7 +722,8 @@ class ActivityAssessmentService
     public function saveTargetScores(
         ActivityAssessmentTarget $target,
         array $scores,
-        ?string $notes = null
+        ?string $notes = null,
+        bool $allowIncomplete = false,
     ): ActivityAssessmentTarget {
         $target->loadMissing([
             'assessment.criteria',
@@ -792,6 +793,8 @@ class ActivityAssessmentService
         $normalizedScore =
             0.0;
 
+        $complete = $criteria->every(fn ($criterion): bool => isset($scores[$criterion->id]));
+
         DB::transaction(
             function () use (
                 $target,
@@ -799,13 +802,21 @@ class ActivityAssessmentService
                 $scores,
                 $notes,
                 &$totalScore,
-                &$normalizedScore
+                &$normalizedScore,
+                $allowIncomplete,
+                $complete,
             ): void {
                 foreach (
                     $criteria as $criterion
                 ) {
                     $criterionId =
                         (int) $criterion->id;
+
+                    if ($allowIncomplete && ! isset($scores[$criterionId])) {
+                        $target->scores->firstWhere('activity_assessment_criterion_id', $criterionId)?->delete();
+
+                        continue;
+                    }
 
                     if (
                         ! array_key_exists(
@@ -912,19 +923,18 @@ class ActivityAssessmentService
                         (string) $notes
                     ) ?: null,
 
-                    'assessed_by' => auth()->id(),
+                    'assessed_by' => $complete ? auth()->id() : null,
 
-                    'assessed_at' => now(),
+                    'assessed_at' => $complete ? now() : null,
                 ]);
             }
         );
 
-        if (
-            $assessment->isPublished()
-        ) {
-            $this->syncToStudentScores(
-                $assessment
-            );
+        if ($assessment->isPublished()) {
+            $recipients = $allowIncomplete
+                ? ($assessment->mode === 'individual' ? array_filter([$target->student_id]) : $target->members()->pluck('student_id')->all())
+                : null;
+            $this->syncToStudentScores($assessment, $recipients);
         }
 
         $freshTarget =
@@ -1073,8 +1083,13 @@ class ActivityAssessmentService
     */
 
     public function syncToStudentScores(
-        ActivityAssessment $assessment
+        ActivityAssessment $assessment,
+        ?array $recipientIds = null,
     ): int {
+        if ($recipientIds === []) {
+            return 0;
+        }
+
         $config =
             $this->resolveAssessmentConfig(
                 $assessment
@@ -1132,9 +1147,12 @@ class ActivityAssessmentService
                         }
                     }
                 )
-                ->with([
-                    'targets.members',
-                ])
+                ->with(['targets' => fn ($query) => $query->whereNotNull('assessed_at')
+                    ->when($recipientIds !== null, fn ($targets) => $targets->where(fn ($target) => $target
+                        ->whereIn('student_id', $recipientIds)
+                        ->orWhereHas('members', fn ($members) => $members->whereIn('student_id', $recipientIds))))
+                    ->with(['members' => fn ($members) => $members->when($recipientIds !== null,
+                        fn ($query) => $query->whereIn('student_id', $recipientIds))])])
                 ->get();
 
         /*
@@ -1208,29 +1226,15 @@ class ActivityAssessmentService
         |--------------------------------------------------------------------------
         */
 
-        $previousStudentIds =
-            StudentScore::query()
-                ->where(
-                    'assessment_config_id',
-                    $config->id
-                )
-                ->where(
-                    'assessment_factor_id',
-                    $assessment
-                        ->assessment_factor_id
-                )
-                ->where(
-                    'source',
-                    'system'
-                )
-                ->where(
-                    'notes',
-                    'like',
-                    'Rekap otomatis penilaian kegiatan%'
-                )
-                ->pluck(
-                    'student_id'
-                );
+        $existingScores = StudentScore::query()
+            ->where('assessment_config_id', $config->id)
+            ->where('assessment_factor_id', $assessment->assessment_factor_id)
+            ->when($recipientIds !== null, fn ($query) => $query->whereIn('student_id', $recipientIds));
+        $previousStudentIds = (clone $existingScores)
+            ->where(fn ($query) => $query
+                ->where('source', StudentScoreWriter::SOURCE_ACTIVITY_ASSESSMENT)
+                ->orWhere(fn ($legacy) => $legacy->where('source', 'system')->where('notes', 'like', 'Rekap otomatis penilaian kegiatan%')))
+            ->pluck('student_id');
 
         /*
         |--------------------------------------------------------------------------
@@ -1271,6 +1275,9 @@ class ActivityAssessmentService
                 $assessment,
                 $studentScores,
                 $affectedStudentIds,
+                $existingScores,
+                $newStudentIds,
+                $recipientIds,
                 &$updated
             ): void {
 
@@ -1280,16 +1287,7 @@ class ActivityAssessmentService
                 |--------------------------------------------------------------------------
                 */
 
-                StudentScore::query()
-                    ->where(
-                        'assessment_config_id',
-                        $config->id
-                    )
-                    ->where(
-                        'assessment_factor_id',
-                        $assessment
-                            ->assessment_factor_id
-                    )
+                (clone $existingScores)
                     ->where(
                         'source',
                         'system'
@@ -1299,6 +1297,10 @@ class ActivityAssessmentService
                         'like',
                         'Rekap otomatis penilaian kegiatan%'
                     )
+                    ->lazyById()->each(fn (StudentScore $score) => $score->delete());
+
+                $existingScores->where('source', StudentScoreWriter::SOURCE_ACTIVITY_ASSESSMENT)
+                    ->whereNotIn('student_id', $newStudentIds)
                     ->lazyById()->each(fn (StudentScore $score) => $score->delete());
 
                 /*
@@ -1398,6 +1400,13 @@ class ActivityAssessmentService
                         $config,
                         $affectedStudentIds
                     );
+
+                if ($recipientIds !== null) {
+                    $service = app(AssessmentService::class);
+                    foreach (Student::query()->whereKey($affectedStudentIds->all())->get() as $student) {
+                        $service->recalculateIfComplete($config, $student);
+                    }
+                }
             }
         );
 

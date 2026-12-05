@@ -224,8 +224,8 @@
                         <option value="complete">Lengkap tanpa daftar bukti</option>
                         <option value="evidence">Lengkap dengan bukti transaksi</option>
                     </flux:select>
-                    <flux:button wire:click="exportPreview">Pratinjau PDF</flux:button>
-                    <flux:button wire:click="exportExcel">Ekspor Excel</flux:button>
+                    <flux:button data-file-preview wire:click="exportPreview">Pratinjau PDF</flux:button>
+                    <flux:button data-file-preview wire:click="exportExcel">Ekspor Excel</flux:button>
                     @if ($report->officialDocument)
                         <flux:button :href="route('reports.published-documents.show', ['code' => $report->officialDocument->code])">Buka arsip</flux:button>
                     @elseif ($report->status === 'approved')

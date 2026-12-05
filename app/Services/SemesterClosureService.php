@@ -95,6 +95,16 @@ class SemesterClosureService
     public function lock(
         AssessmentConfig $config
     ): SemesterClosure {
+        abort_unless(app(SchoolContext::class)->id(), 409, 'Pilih sekolah aktif terlebih dahulu.');
+
+        return DB::transaction(fn (): SemesterClosure => $this->lockPeriod(
+            AssessmentConfig::query()->lockForUpdate()->findOrFail($config->id)
+        ), 3);
+    }
+
+    protected function lockPeriod(
+        AssessmentConfig $config
+    ): SemesterClosure {
         $school =
             app(
                 SchoolContext::class

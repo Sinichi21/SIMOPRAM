@@ -1,6 +1,7 @@
 @props(['id' => null, 'model' => null, 'label', 'value' => null, 'name' => null, 'profile' => 'standard',
     'placeholder' => 'Tulis konten di sini...', 'required' => false, 'disabled' => false, 'readonly' => false,
-    'minHeight' => 160, 'maxHeight' => 480, 'toolbar' => null, 'help' => null])
+    'minHeight' => 160, 'maxHeight' => 480, 'toolbar' => null, 'help' => null, 'autosaveRecord' => null,
+    'autosaveField' => null, 'autosaveBase' => null])
 
 @php
     $model ??= $attributes->wire('model')->value() ?: null;
@@ -32,11 +33,12 @@
         'outdent' => ['Kurangi inden', 'arrow-left'],
         'indent' => ['Tambah inden', 'arrow-right'],
     ];
-    $options = compact('id', 'model', 'placeholder', 'required', 'disabled', 'readonly') + ['hasHelp' => filled($help)];
+    $options = compact('id', 'model', 'placeholder', 'required', 'disabled', 'readonly', 'autosaveField') + ['hasHelp' => filled($help)];
 @endphp
 
 <div {{ $attributes->whereDoesntStartWith('wire:model')->class('min-w-0 space-y-2') }}
-    x-data="richTextEditor(@js($options))" x-on:keydown.escape="expanded = false">
+    x-data="richTextEditor(@js($options))" x-on:keydown.escape="expanded = false"
+    @if ($autosaveField !== null) x-on:focusout="$dispatch('autosave:flush')" x-on:autosave:value="restoreAutosaveValue()" @endif>
     <label id="{{ $id }}-label" class="block text-sm font-semibold" x-bind:for="ready ? @js($id) : @js($id.'-fallback')">
         {{ $label }} @if ($required)<span class="text-red-600" aria-hidden="true">*</span>@endif
     </label>
@@ -82,7 +84,11 @@
     </div>
     <p x-show="failed" x-cloak role="status" class="text-sm text-zinc-600 dark:text-zinc-400">Editor tidak dapat dimuat. Anda dapat melanjutkan dengan teks biasa.</p>
     <textarea x-ref="fallback" id="{{ $id }}-fallback" x-show="failed" x-cloak rows="6"
-        @if ($model) wire:model="{{ $model }}" @endif @if ($name) name="{{ $name }}" @endif
+        @if ($autosaveField !== null)
+            data-autosave-record="{{ $autosaveRecord }}" data-autosave-field="{{ $autosaveField }}"
+            data-autosave-base="{{ json_encode($autosaveBase ?? $initial ?? '') }}"
+        @elseif ($model) wire:model="{{ $model }}" @endif
+        @if ($name) name="{{ $name }}" @endif
         @disabled($disabled) @readonly($readonly) aria-labelledby="{{ $id }}-label"
         class="w-full rounded-xl border border-zinc-300 p-3 dark:border-zinc-700 dark:bg-zinc-900">{{ $initial }}</textarea>
     @if ($help)<p id="{{ $id }}-help" class="text-xs text-zinc-600 dark:text-zinc-400">{{ $help }}</p>@endif

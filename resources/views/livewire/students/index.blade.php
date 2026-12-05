@@ -83,7 +83,7 @@
 
                 <button
                     type="button"
-                    wire:click="downloadCsvTemplate"
+                    data-file-preview wire:click="downloadCsvTemplate"
                     class="rounded-lg border border-zinc-300 px-4 py-2 text-sm dark:border-zinc-700"
                 >
                     Unduh Template CSV

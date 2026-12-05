@@ -11,9 +11,10 @@ use App\Services\AssessmentService;
 use App\Services\GradeReportService;
 use App\Support\SchoolContext;
 use Illuminate\Support\Str;
-use Illuminate\Validation\ValidationException;
 use Livewire\Component;
 use Maatwebsite\Excel\Facades\Excel;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class Grades extends Component
 {
@@ -161,348 +162,61 @@ class Grades extends Component
         ];
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | Apakah Laporan Sinkron?
-    |--------------------------------------------------------------------------
-    */
-
-    protected function reportIsSynchronized(
-        AssessmentConfig $selectedConfig
-    ): bool {
-        $syncStatus =
-            $this->getSyncStatus(
-                $selectedConfig
-            );
-
-        if (! $syncStatus) {
-            return false;
-        }
-
-        return ! (
-            $syncStatus[
-                'attendance'
-            ][
-                'is_stale'
-            ]
-            ||
-            $syncStatus[
-                'final'
-            ][
-                'is_stale'
-            ]
-        );
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | Validasi Sebelum Export
-    |--------------------------------------------------------------------------
-    */
-
-    protected function ensureReportCanBeExported(
-        array $data
-    ): void {
-        app(
-            GradeReportService::class
-        )
-            ->assertExportable(
-                $data
-            );
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | Export CSV
-    |--------------------------------------------------------------------------
-    */
-
-    public function exportCsv()
+    public function exportCsv(): StreamedResponse
     {
-        abort_unless(
-            auth()
-                ->user()
-                ->can(
-                    'reports.export'
-                ),
-            403
-        );
+        abort_unless(auth()->user()?->can('reports.export'), 403);
 
-        $data =
-            $this->getReportData();
+        $filename = $this->exportFilename('rekap-nilai').'.csv';
+        $data = $this->exportViewData($filename);
 
-        $config =
-            $data[
-                'selectedConfig'
-            ];
+        return response()->streamDownload(function () use ($data): void {
+            $handle = fopen('php://output', 'wb');
+            fwrite($handle, "\xEF\xBB\xBF");
 
-        if (! $config) {
-            throw ValidationException::withMessages([
-                'export' => 'Konfigurasi penilaian aktif tidak ditemukan.',
-            ]);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Jangan export nilai stale
-        |--------------------------------------------------------------------------
-        */
-
-        $this->ensureReportCanBeExported(
-            $data
-        );
-
-        $filename =
-            $this->exportFilename(
-                'rekap-nilai'
-            )
-            .'.csv';
-
-        return response()->streamDownload(
-            function () use (
-                $data
-            ): void {
-                $handle =
-                    fopen(
-                        'php://output',
-                        'w'
-                    );
-
-                if (! $handle) {
-                    return;
+            try {
+                $write = static fn (array $row) => fputcsv($handle, $row, separator: ';', escape: '');
+                $write(['Sumber Data', $data['reportSourceLabel']]);
+                if ($closure = $data['selectedClosure']) {
+                    $write(['Versi Snapshot', 'v'.$closure->version]);
+                    $write(['Dikunci Pada', $closure->locked_at?->format('d/m/Y H:i:s')]);
+                    $write(['Snapshot Checksum', $closure->snapshot_checksum]);
                 }
+                $write([]);
+                $items = $data['selectedConfig']->items;
+                $write(['NIS', 'Nama Siswa', 'Kelas', ...$items->map(fn ($item): string => $this->csvText(
+                    ($item->factor?->name ?? 'Faktor '.$item->assessment_factor_id).' ('.number_format((float) $item->weight, 2).'%)'
+                )), 'Nilai Akhir', 'Predikat', 'Deskripsi']);
 
-                /*
-                |--------------------------------------------------------------------------
-                | UTF-8 BOM agar nyaman dibuka di Excel
-                |--------------------------------------------------------------------------
-                */
-
-                fwrite(
-                    $handle,
-                    "\xEF\xBB\xBF"
-                );
-
-                fputcsv(
-                    $handle,
-                    [
-                        'Sumber Data',
-                        (
-                            $data[
-                                'reportSource'
-                            ]
-                            ?? 'live'
-                        ) === 'snapshot'
-                            ? 'Snapshot Resmi'
-                            : 'Data Berjalan',
-                    ],
-                    ';'
-                );
-
-                if (
-                    (
-                        $data[
-                            'reportSource'
-                        ]
-                        ?? 'live'
-                    ) === 'snapshot'
-                    &&
-                    $data[
-                        'selectedClosure'
-                    ]
-                ) {
-                    $closure =
-                        $data[
-                            'selectedClosure'
-                        ];
-
-                    fputcsv(
-                        $handle,
-                        [
-                            'Versi Snapshot',
-                            'v'
-                            .$closure->version,
-                        ],
-                        ';'
-                    );
-
-                    fputcsv(
-                        $handle,
-                        [
-                            'Dikunci Pada',
-                            $closure
-                                ->locked_at
-                                ?->format(
-                                    'd/m/Y H:i:s'
-                                ),
-                        ],
-                        ';'
-                    );
-
-                    fputcsv(
-                        $handle,
-                        [
-                            'Snapshot Checksum',
-                            $closure
-                                ->snapshot_checksum,
-                        ],
-                        ';'
-                    );
+                foreach ($data['students'] as $student) {
+                    $scores = $data['scores']->get($student->id, collect());
+                    $final = $data['finalGrades']->get($student->id);
+                    $nis = (string) $student->nis;
+                    $write([
+                        preg_match('/^0[0-9]+$/D', $nis) ? "'".$nis : $this->csvText($nis),
+                        $this->csvText($student->name),
+                        $this->csvText($student->enrollments->first()?->classroom?->name ?? '-'),
+                        ...$items->map(fn ($item): string => $this->csvScore($scores->get($item->assessment_factor_id)?->score)),
+                        $this->csvScore($final?->final_score),
+                        $this->csvText($final?->letter_grade),
+                        $this->csvText($final?->description),
+                    ]);
                 }
+            } finally {
+                fclose($handle);
+            }
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
 
-                fputcsv(
-                    $handle,
-                    [],
-                    ';'
-                );
+    private function csvText(?string $value): string
+    {
+        $value = (string) $value;
 
-                /*
-                |--------------------------------------------------------------------------
-                | Header
-                |--------------------------------------------------------------------------
-                */
+        return preg_match('/^(?:[\s\p{Z}]*[=+\-@]|[\t\r\n])/u', $value) === 1 ? "'".$value : $value;
+    }
 
-                $header = [
-                    'NIS',
-                    'Nama Siswa',
-                    'Kelas',
-                ];
-
-                foreach (
-                    $data[
-                        'selectedConfig'
-                    ]->items as $item
-                ) {
-                    $header[] =
-                        $item
-                            ->factor
-                            ->name
-                        .' ('
-                        .number_format(
-                            (float) $item
-                                ->weight,
-                            2
-                        )
-                        .'%)';
-                }
-
-                $header[] =
-                    'Nilai Akhir';
-
-                $header[] =
-                    'Predikat';
-
-                $header[] =
-                    'Deskripsi';
-
-                fputcsv(
-                    $handle,
-                    $header,
-                    ';'
-                );
-
-                /*
-                |--------------------------------------------------------------------------
-                | Isi
-                |--------------------------------------------------------------------------
-                */
-
-                foreach (
-                    $data[
-                        'students'
-                    ] as $student
-                ) {
-                    $enrollment =
-                        $student
-                            ->enrollments
-                            ->first();
-
-                    $row = [
-                        $student->nis,
-
-                        $student->name,
-
-                        $enrollment
-                            ?->classroom
-                            ?->name
-                            ?? '-',
-                    ];
-
-                    foreach (
-                        $data[
-                            'selectedConfig'
-                        ]->items as $item
-                    ) {
-                        $score =
-                            $data[
-                                'scores'
-                            ]
-                                ->get(
-                                    $student->id,
-                                    collect()
-                                )
-                                ->get(
-                                    $item
-                                        ->assessment_factor_id
-                                );
-
-                        $row[] =
-                            $score
-                                ? number_format(
-                                    (float) $score
-                                        ->score,
-                                    2,
-                                    '.',
-                                    ''
-                                )
-                                : '';
-                    }
-
-                    $final =
-                        $data[
-                            'finalGrades'
-                        ]
-                            ->get(
-                                $student->id
-                            );
-
-                    $row[] =
-                        $final
-                            ? number_format(
-                                (float) $final
-                                    ->final_score,
-                                2,
-                                '.',
-                                ''
-                            )
-                            : '';
-
-                    $row[] =
-                        $final
-                            ?->letter_grade
-                        ?? '';
-
-                    $row[] =
-                        $final
-                            ?->description
-                        ?? '';
-
-                    fputcsv(
-                        $handle,
-                        $row,
-                        ';'
-                    );
-                }
-
-                fclose(
-                    $handle
-                );
-            },
-            $filename,
-            [
-                'Content-Type' => 'text/csv; charset=UTF-8',
-            ]
-        );
+    private function csvScore(mixed $value): string
+    {
+        return $value === null ? '' : number_format((float) $value, 2, '.', '');
     }
 
     /*
@@ -511,48 +225,24 @@ class Grades extends Component
     |--------------------------------------------------------------------------
     */
 
-    protected function exportViewData(): array
+    protected function exportViewData(string $filename): array
     {
-        $data =
-            $this->getReportData();
-
-        if (
-            ! $data[
-                'selectedConfig'
-            ]
-        ) {
-            throw ValidationException::withMessages([
-                'export' => 'Belum ada konfigurasi penilaian aktif '
-                    .'untuk periode yang dipilih.',
-            ]);
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | Pastikan nilai sudah sinkron
-        |--------------------------------------------------------------------------
-        */
-
-        $this->ensureReportCanBeExported(
-            $data
+        $school = app(SchoolContext::class)->school();
+        abort_unless($school, 409, 'Pilih sekolah aktif terlebih dahulu.');
+        $data = app(GradeReportService::class)->exportData(
+            $this->academicYearId, $this->semesterId, $this->classroomId, $this->search, $this->closureId
         );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Sekolah Aktif
-        |--------------------------------------------------------------------------
-        */
-
-        $school =
-            app(
-                SchoolContext::class
-            )->school();
-
-        abort_unless(
-            $school,
-            409,
-            'Pilih sekolah aktif terlebih dahulu.'
-        );
+        $metadata = array_filter([
+            'Sekolah' => $school->name,
+            'Tahun ajaran' => $data['selectedConfig']->academicYear?->name,
+            'Semester' => $data['selectedConfig']->semester?->name,
+            'Kelas' => $this->classroomId ? Classroom::query()->find($this->classroomId)?->name : 'Semua kelas',
+            'Pencarian' => $this->search,
+            'Sumber data' => $data['isOfficialSnapshot'] ? 'Snapshot Resmi v'.$data['selectedClosure']->version : 'Data Berjalan',
+        ], fn ($value): bool => filled($value));
+        $exports = request()->attributes->get('file-preview.exports', []);
+        $exports[$filename] = ['title' => 'Rekap Nilai Semester', 'metadata' => $metadata, 'permission' => 'reports.export'];
+        request()->attributes->set('file-preview.exports', $exports);
 
         return array_merge(
             $data,
@@ -631,7 +321,7 @@ class Grades extends Component
     |--------------------------------------------------------------------------
     */
 
-    public function exportExcel()
+    public function exportExcel(): BinaryFileResponse
     {
         abort_unless(
             auth()
@@ -642,38 +332,8 @@ class Grades extends Component
             403
         );
 
-        $assessmentService =
-            app(
-                AssessmentService::class
-            );
-
-        $attendanceStatus =
-            $assessmentService
-                ->attendanceSyncStatus(
-                    $data['selectedConfig']
-                );
-
-        $finalStatus =
-            $assessmentService
-                ->finalGradeSyncStatus(
-                    $data['selectedConfig']
-                );
-
-        if (
-            $attendanceStatus['is_stale']
-            ||
-            $finalStatus['is_stale']
-        ) {
-            $this->addError(
-                'export',
-                'Nilai belum sinkron. Sinkronkan nilai sebelum melakukan export.'
-            );
-
-            return null;
-        }
-
-        $data =
-            $this->exportViewData();
+        $filename = $this->exportFilename('rekap-nilai').'.xlsx';
+        $data = $this->exportViewData($filename);
 
         return Excel::download(
             new ReportViewExport(
@@ -683,10 +343,7 @@ class Grades extends Component
 
                 sheetTitle: 'Rekap Nilai'
             ),
-            $this->exportFilename(
-                'rekap-nilai'
-            )
-            .'.xlsx'
+            $filename
         );
     }
 

@@ -3,7 +3,7 @@
         <flux:heading size="lg">Pengaturan Publikasi Hasil</flux:heading>
         @if ($canPublish && $publicationItems !== [])
             <div class="flex flex-wrap gap-2">
-                <flux:button size="sm" variant="primary" wire:click="bulkPublication(true)" wire:confirm="Publikasikan semua hasil yang dipilih?">Publikasikan pilihan</flux:button>
+                <flux:button size="sm" variant="primary" :data-autosave-confirm="$global ? null : (json_encode($forms->where('is_special', false)->map(fn ($form) => \App\Support\AutosaveChanges::scope('activity', $form->id))->values()))" wire:click="bulkPublication(true)" wire:confirm="Publikasikan semua hasil yang dipilih?">Publikasikan pilihan</flux:button>
                 <flux:button size="sm" wire:click="bulkPublication(false)" wire:confirm="Sembunyikan semua hasil yang dipilih?">Sembunyikan pilihan</flux:button>
             </div>
         @endif
@@ -63,7 +63,7 @@
                                     @if ($isPublic)
                                         <flux:button size="xs" wire:click="applyPublication('{{ $reference }}', false)" wire:confirm="Sembunyikan hasil ini?">Sembunyikan</flux:button>
                                     @else
-                                        <flux:button size="xs" variant="primary" wire:click="applyPublication('{{ $reference }}', true)" wire:confirm="Publikasikan hasil ini?">Publikasikan</flux:button>
+                                        <flux:button size="xs" variant="primary" wire:click="applyPublication('{{ $reference }}', true)" :data-autosave-confirm="$global ? null : ($kind === 'form' ? json_encode([\App\Support\AutosaveChanges::scope('activity', $entry['item']->id)]) : json_encode($forms->where('is_special', false)->map(fn ($form) => \App\Support\AutosaveChanges::scope('activity', $form->id))->values()))" wire:confirm="Publikasikan hasil ini?">Publikasikan</flux:button>
                                     @endif
                                 @endif
                                 @if ($isPublic)

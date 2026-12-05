@@ -1,4 +1,33 @@
-let pendingPreview = null;
+const pendingPreviews = new Map();
+const pendingResults = new Set();
+
+function reviewLink(url, name, cleanup = () => {}) {
+    const notice = document.createElement('aside');
+    notice.className = 'fixed inset-x-4 bottom-4 z-50 flex flex-wrap items-center gap-3 rounded-lg border border-zinc-300 bg-white p-4 text-sm text-zinc-950 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 dark:text-white';
+    notice.setAttribute('role', 'status');
+    const link = document.createElement('a');
+    link.href = url;
+    if (url.startsWith('blob:')) link.download = name;
+    else {
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+    }
+    link.textContent = (url.startsWith('blob:') ? 'Unduh ' : 'Buka pratinjau ') + name;
+    link.className = 'font-semibold underline';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Tutup';
+    const dismiss = () => {
+        pendingResults.delete(dismiss);
+        cleanup();
+        notice.remove();
+    };
+    close.addEventListener('click', dismiss);
+    pendingResults.add(dismiss);
+    notice.append(link, close);
+    document.body.append(notice);
+}
+window.addEventListener('pagehide', () => pendingResults.forEach(dismiss => dismiss()));
 
 function renderPreview(tab, { name, url, downloadName = '', text = null, table = null, nativeViewer = false }) {
     const doc = tab.document;
@@ -78,55 +107,74 @@ function renderPreview(tab, { name, url, downloadName = '', text = null, table =
     content.append(create('p', 'note', 'Cuplikan isi berkas. Unduh berkas untuk melihat isi lengkap.'), preview);
 }
 
-document.addEventListener('click', (event) => {
-    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) {
-        return;
-    }
-
-    const link = event.target.closest('a[href]');
-    if (link && !link.hasAttribute('download')) {
-        const url = new URL(link.href);
-        if (['http:', 'https:'].includes(url.protocol) && url.searchParams.get('download') !== '1'
-            && /\.(csv|xml|docx?|xlsx?|pptx?|zip|rar|7z)$/i.test(url.pathname)) {
-            const tab = window.open('about:blank', '_blank');
-            if (tab) {
-                event.preventDefault();
-                tab.opener = null;
-                const filename = url.pathname.split('/').pop();
-                renderPreview(tab, { name: link.getAttribute('data-filename') || filename, url: link.href });
+document.addEventListener('livewire:init', () => {
+    Livewire.interceptAction(({ action, onFinish }) => {
+        const origin = action.origin?.el?.closest('[data-file-preview]');
+        if (!origin) return;
+        const id = action.component.id;
+        if (pendingPreviews.has(id)) return;
+        const tab = window.open('about:blank', '_blank');
+        const pending = { tab, origin };
+        pendingPreviews.set(id, pending);
+        origin.setAttribute('aria-busy', 'true');
+        if (tab) {
+            tab.opener = null;
+            tab.document.title = 'Menyiapkan pratinjau';
+            tab.document.body.textContent = 'Menyiapkan berkas…';
+        }
+        onFinish(() => setTimeout(() => {
+            origin.removeAttribute('aria-busy');
+            if (pendingPreviews.get(id) !== pending) return;
+            pendingPreviews.delete(id);
+            if (tab && !tab.closed) {
+                const error = action.component.el.querySelector('[data-file-preview-error]')?.textContent.trim();
+                tab.document.title = 'Berkas gagal disiapkan';
+                tab.document.body.textContent = error || 'Berkas gagal disiapkan. Kembali ke laporan untuk memeriksa pesan atau mencoba lagi.';
             }
-            return;
-        }
-    }
+        }, 0));
+    });
+});
 
-    const action = event.target.closest('[wire\\:click]');
-    if (action && /^(exportCsv|exportExcel|downloadCsvTemplate)(\(|$)/.test(action.getAttribute('wire:click'))) {
-        pendingPreview = window.open('about:blank', '_blank');
-        if (pendingPreview) {
-            pendingPreview.opener = null;
-            pendingPreview.document.title = 'Menyiapkan pratinjau';
-            pendingPreview.document.body.textContent = 'Menyiapkan berkas… Jika proses gagal, tutup tab ini dan periksa pesan pada form.';
-        }
+function preventOverlappingPreview(event) {
+    const trigger = event.target.closest?.('[data-file-preview]');
+    const id = trigger?.closest('[wire\\:id]')?.getAttribute('wire:id');
+    if (id && pendingPreviews.has(id)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
     }
-}, true);
+}
+document.addEventListener('click', preventOverlappingPreview, true);
+document.addEventListener('submit', preventOverlappingPreview, true);
 
 window.addEventListener('file-preview', (event) => {
     const file = event.detail;
-    const tab = pendingPreview && !pendingPreview.closed ? pendingPreview : window.open('about:blank', '_blank');
-    pendingPreview = null;
-    if (!tab) {
-        window.alert('Izinkan tab baru untuk membuka pratinjau, kemudian ulangi ekspor.');
+    const pending = pendingPreviews.get(file.componentId);
+    if (pending) pendingPreviews.delete(file.componentId);
+    const tab = pending?.tab && !pending.tab.closed ? pending.tab : null;
+
+    if (file.reviewUrl) {
+        if (tab) tab.location.replace(file.reviewUrl);
+        else reviewLink(file.reviewUrl, file.name);
         return;
     }
-    tab.opener = null;
+
     const bytes = Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0));
     const mime = (file.contentType || '').split(';')[0].toLowerCase();
     const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    if (!tab) {
+        reviewLink(url, file.name, () => URL.revokeObjectURL(url));
+        return;
+    }
+
     const nativeViewer = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime);
     const text = file.previewText ?? (mime === 'text/plain' && !/\.(csv|xml)$/i.test(file.name)
         ? new TextDecoder().decode(bytes.subarray(0, 200000))
         : null);
 
-    renderPreview(tab, { name: file.name, url, downloadName: file.name, text, table: file.previewTable ?? null, nativeViewer });
-    tab.addEventListener('beforeunload', () => URL.revokeObjectURL(url), { once: true });
+    try {
+        renderPreview(tab, { name: file.name, url, downloadName: file.name, text, table: file.previewTable ?? null, nativeViewer });
+        tab.addEventListener('pagehide', () => URL.revokeObjectURL(url), { once: true });
+    } catch {
+        reviewLink(url, file.name, () => URL.revokeObjectURL(url));
+    }
 });

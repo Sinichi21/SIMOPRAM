@@ -3,15 +3,51 @@
 namespace App\Services;
 
 use App\Models\AssessmentConfig;
+use App\Models\Classroom;
 use App\Models\FinalGrade;
 use App\Models\SemesterClosure;
 use App\Models\Student;
 use App\Models\StudentScore;
+use App\Support\SchoolContext;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class GradeReportService
 {
+    public function exportData(?int $academicYearId, ?int $semesterId, ?int $classroomId = null, string $search = '', ?int $closureId = null): array
+    {
+        abort_unless(app(SchoolContext::class)->id(), 409, 'Pilih sekolah aktif terlebih dahulu.');
+        if ($classroomId !== null && ! Classroom::query()->whereKey($classroomId)->exists()) {
+            throw ValidationException::withMessages(['export' => 'Kelas pada filter tidak tersedia di sekolah aktif.']);
+        }
+
+        return DB::transaction(function () use ($academicYearId, $semesterId, $classroomId, $search, $closureId): array {
+            $data = $this->getData($academicYearId, $semesterId, $classroomId, $search, $closureId);
+            if (! $data['isOfficialSnapshot'] && $data['selectedConfig'] && auth()->user()?->can('assessment_sync.manage')) {
+                $config = AssessmentConfig::query()->with(['items.factor' => fn ($query) => $query->withTrashed()])
+                    ->lockForUpdate()->findOrFail($data['selectedConfig']->id);
+                $data = $this->getData($academicYearId, $semesterId, $classroomId, $search, $closureId);
+                if (! $data['isOfficialSnapshot'] && $data['selectedConfig']?->id === $config->id) {
+                    $service = app(AssessmentService::class);
+                    if ($this->isStale($config, $service)) {
+                        $service->syncAllScores($config);
+                        $data = $this->getData($academicYearId, $semesterId, $classroomId, $search, $closureId);
+                    }
+                }
+            }
+
+            $this->assertExportable($data);
+
+            return $data;
+        }, 3);
+    }
+
+    private function isStale(AssessmentConfig $config, AssessmentService $service): bool
+    {
+        return $service->attendanceSyncStatus($config)['is_stale'] || $service->finalGradeSyncStatus($config)['is_stale'];
+    }
+
     /*
     |--------------------------------------------------------------------------
     | Riwayat Snapshot Semester
@@ -32,6 +68,7 @@ class GradeReportService
 
         return SemesterClosure::query()
             ->with([
+                'assessmentConfig' => fn ($query) => $query->withTrashed(),
                 'assessmentConfig.items.factor',
                 'academicYear',
                 'semester',
@@ -111,6 +148,7 @@ class GradeReportService
 
         return SemesterClosure::query()
             ->with([
+                'assessmentConfig' => fn ($query) => $query->withTrashed(),
                 'assessmentConfig.items.factor',
                 'academicYear',
                 'semester',
@@ -234,37 +272,9 @@ class GradeReportService
                 AssessmentService::class
             );
 
-        $attendance =
-            $assessmentService
-                ->attendanceSyncStatus(
-                    $config
-                );
-
-        $final =
-            $assessmentService
-                ->finalGradeSyncStatus(
-                    $config
-                );
-
-        if (
-            (
-                $attendance[
-                    'is_stale'
-                ]
-                ?? false
-            )
-            ||
-            (
-                $final[
-                    'is_stale'
-                ]
-                ?? false
-            )
-        ) {
+        if ($this->isStale($config, $assessmentService)) {
             throw ValidationException::withMessages([
-                'export' => 'Data penilaian belum sinkron. '
-                    .'Lakukan Sinkronisasi Penilaian '
-                    .'sebelum mengekspor laporan.',
+                'export' => 'Data penilaian belum sinkron atau belum lengkap. Minta petugas penilaian memeriksa periode ini.',
             ]);
         }
     }
@@ -289,7 +299,7 @@ class GradeReportService
                             'sort_order'
                         );
                     },
-                    'items.factor',
+                    'items.factor' => fn ($query) => $query->withTrashed(),
                     'academicYear',
                     'semester',
                 ])
@@ -315,7 +325,8 @@ class GradeReportService
             Student::query()
                 ->with([
                     'enrollments' => function ($query) use (
-                        $config
+                        $config,
+                        $classroomId
                     ): void {
                         $query
                             ->where(
@@ -323,6 +334,7 @@ class GradeReportService
                                 $config
                                     ->academic_year_id
                             )
+                            ->when($classroomId, fn ($enrollment) => $enrollment->where('classroom_id', $classroomId))
                             ->with(
                                 'classroom'
                             );
@@ -469,6 +481,7 @@ class GradeReportService
         string $search
     ): array {
         $closure->loadMissing([
+            'assessmentConfig' => fn ($query) => $query->withTrashed(),
             'assessmentConfig.items.factor',
             'academicYear',
             'semester',

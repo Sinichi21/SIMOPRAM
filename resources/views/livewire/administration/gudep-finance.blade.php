@@ -1,4 +1,6 @@
-<div class="mx-auto max-w-7xl space-y-6 px-4 py-5 sm:px-6 lg:py-8">
+<div class="mx-auto max-w-7xl space-y-6 px-4 py-5 sm:px-6 lg:py-8"
+    x-data="autosave" x-on:input="edit($event.target)"
+    x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()">
     {{-- Heading --}}
     <header class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div class="space-y-1">
@@ -436,7 +438,12 @@
                         <span>{{ $editingCashId !== null ? 'Edit draf transaksi #'.$editingCashId : 'Catat transaksi baru' }}</span>
                         <span aria-hidden="true" class="text-lg transition-transform group-open:rotate-45">+</span>
                     </summary>
-                    <form wire:submit="saveCash" class="space-y-5 bg-zinc-50/60 px-4 pb-5 pt-2 dark:bg-zinc-800/30 sm:px-6">
+                    <form x-on:submit.prevent="afterSave('saveCash')" class="space-y-5 bg-zinc-50/60 px-4 pb-5 pt-2 dark:bg-zinc-800/30 sm:px-6">
+                        @if ($editingCashId !== null)
+                            <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('cash-draft', $editingCashId) }}">
+                                <x-autosave-status />
+                            </div>
+                        @endif
                         <div class="grid gap-4 md:grid-cols-3">
                             <div>
                                 <label for="finance-cash-direction" class="mb-1.5 block text-sm font-medium">Jenis transaksi</label>
@@ -471,17 +478,26 @@
                             </div>
                             <div class="md:col-span-2">
                                 <label for="finance-cash-description" class="mb-1.5 block text-sm font-medium">Uraian <span class="text-red-600">*</span></label>
-                                <input id="finance-cash-description" wire:model="cashDescription" maxlength="255" required placeholder="Deskripsi transaksi" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
+                                <input id="finance-cash-description" @if ($editingCashId !== null)
+                                    data-autosave-record="{{ $editingCashId }}" data-autosave-field="cashDescription"
+                                    data-autosave-base="{{ json_encode($cashDescription) }}" value="{{ $cashDescription }}"
+                                @else wire:model="cashDescription" @endif maxlength="255" required placeholder="Deskripsi transaksi" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
                                 @error('cashDescription') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                             </div>
                             <div>
                                 <label for="finance-cash-amount" class="mb-1.5 block text-sm font-medium">Jumlah (Rp) <span class="text-red-600">*</span></label>
-                                <input id="finance-cash-amount" wire:model="cashAmount" type="number" min="1" step="1" inputmode="numeric" required placeholder="0" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
+                                <input id="finance-cash-amount" @if ($editingCashId !== null)
+                                    data-autosave-record="{{ $editingCashId }}" data-autosave-field="cashAmount"
+                                    data-autosave-base="{{ json_encode((float) $cashAmount) }}" value="{{ $cashAmount }}"
+                                @else wire:model="cashAmount" @endif type="number" min="1" step="1" inputmode="numeric" required placeholder="0" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
                                 @error('cashAmount') <p class="mt-1 text-xs text-red-600">{{ $message }}</p> @enderror
                             </div>
                             <div>
                                 <label for="finance-cash-reference" class="mb-1.5 block text-sm font-medium">Nomor bukti <span class="font-normal text-zinc-500">(opsional)</span></label>
-                                <input id="finance-cash-reference" wire:model="cashReference" maxlength="100" placeholder="Nomor kuitansi / nota" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
+                                <input id="finance-cash-reference" @if ($editingCashId !== null)
+                                    data-autosave-record="{{ $editingCashId }}" data-autosave-field="cashReference"
+                                    data-autosave-base="{{ json_encode($cashReference) }}" value="{{ $cashReference }}"
+                                @else wire:model="cashReference" @endif maxlength="100" placeholder="Nomor kuitansi / nota" class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">
                             </div>
                             <div>
                                 <label for="finance-cash-activity" class="mb-1.5 block text-sm font-medium">Kegiatan terkait</label>
@@ -537,15 +553,18 @@
                             </div>
                             <div class="md:col-span-3">
                                 <label for="finance-cash-notes" class="mb-1.5 block text-sm font-medium">Catatan tambahan</label>
-                                <textarea id="finance-cash-notes" wire:model="cashNotes" rows="2" maxlength="3000" placeholder="Informasi tambahan (opsional)"
-                                    class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"></textarea>
+                                <textarea id="finance-cash-notes" @if ($editingCashId !== null)
+                                    data-autosave-record="{{ $editingCashId }}" data-autosave-field="cashNotes"
+                                    data-autosave-base="{{ json_encode($cashNotes) }}"
+                                @else wire:model="cashNotes" @endif rows="2" maxlength="3000" placeholder="Informasi tambahan (opsional)"
+                                    class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm dark:border-zinc-700 dark:bg-zinc-900">{{ $cashNotes }}</textarea>
                             </div>
                         </div>
                         <div class="flex flex-wrap items-center gap-3 border-t border-zinc-200 pt-4 dark:border-zinc-700">
                             <button type="submit" wire:loading.attr="disabled" wire:target="saveCash"
                                 class="rounded-lg bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50">{{ $editingCashId !== null ? 'Simpan perubahan draf' : 'Simpan sebagai draf' }}</button>
                             @if ($editingCashId !== null)
-                                <button type="button" wire:click="cancelCashDraftEdit" class="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium dark:border-zinc-700">Batal edit</button>
+                                <button type="button" x-on:click="afterSave('cancelCashDraftEdit')" class="rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-medium dark:border-zinc-700">Batal edit</button>
                             @endif
                             <span class="text-xs text-zinc-500 dark:text-zinc-400">Draf tidak memengaruhi saldo buku kas.</span>
                         </div>
@@ -791,7 +810,8 @@
                                     @endif
                                 </td>
                                 <td class="whitespace-nowrap px-4 py-4 text-right font-semibold tabular-nums {{ $entry->direction === 'income' ? 'text-emerald-700 dark:text-emerald-400' : 'text-zinc-900 dark:text-zinc-100' }}">
-                                    {{ $entry->direction === 'income' ? '+' : '−' }} Rp {{ number_format($entry->amount, 0, ',', '.') }}
+                                    {{ $entry->direction === 'income' ? '+' : '−' }}
+                                    <span @if ($entry->status === 'draft') data-autosave-result="{{ $entry->id }}" @endif>Rp {{ number_format($entry->amount, 0, ',', '.') }}</span>
                                     @if ($activityContext && $entry->allocations->isNotEmpty())
                                         <span class="block text-xs font-normal">Bagian lingkup kegiatan Rp{{ number_format($entry->amountForActivities($financeActivityIds), 0, ',', '.') }}</span>
                                     @endif
@@ -831,11 +851,12 @@
                                     @else
                                         <span class="inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">Draf</span>
                                         @if ($cashPeriod?->status !== 'closed' && $cashPeriod?->close_requested_at === null && (auth()->user()?->can('gudep.manage') || auth()->user()?->can('gudep.finance.manage')))
-                                            <button type="button" wire:click="editCashDraft({{ $entry->id }})" class="mt-2 block text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400">Edit draf</button>
+                                            <button type="button" x-on:click="afterSave('editCashDraft', {{ $entry->id }})" class="mt-2 block text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400">Edit draf</button>
                                             <button type="button" wire:click="deleteCashDraft({{ $entry->id }})" wire:confirm="Hapus draf transaksi ini? Tindakan ini tidak dapat dibatalkan." class="mt-2 block text-xs font-semibold text-red-700 hover:underline dark:text-red-400">Batalkan / hapus draf</button>
                                         @endif
                                         @if ($cashPeriod?->status !== 'closed' && $cashPeriod?->close_requested_at === null && (auth()->user()?->can('gudep.manage') || auth()->user()?->can('gudep.finance.manage')))
-                                            <button type="button" wire:click="postCash({{ $entry->id }})" wire:confirm="Posting transaksi ini ke buku kas?" wire:loading.attr="disabled" wire:target="postCash({{ $entry->id }})"
+                                            <button type="button" @if ($editingCashId !== $entry->id) data-autosave-confirm="{{ json_encode([\App\Support\AutosaveChanges::scope('cash-draft', $entry->id)]) }}" @endif
+                                                x-on:click="if (confirm('Posting transaksi ini ke buku kas?')) afterSave('postCash', {{ $entry->id }})" wire:loading.attr="disabled" wire:target="postCash({{ $entry->id }})"
                                                 class="mt-2 block rounded-md border border-emerald-600 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-950">
                                                 Posting transaksi
                                             </button>

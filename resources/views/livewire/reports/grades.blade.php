@@ -18,6 +18,10 @@
         </div>
 
         @can('reports.export')
+            @php
+                $exportScope = $selectedConfig && ! $isOfficialSnapshot
+                    ? json_encode([\App\Support\AutosaveChanges::scope('semester', $selectedConfig->id)]) : null;
+            @endphp
 
             <div
                 class="flex flex-wrap gap-2"
@@ -25,7 +29,7 @@
 
                 <button
                     type="button"
-                    wire:click="exportCsv"
+                    data-file-preview data-autosave-confirm="{{ $exportScope }}" wire:click="exportCsv"
                     wire:loading.attr="disabled"
                     wire:target="exportCsv"
                     class="rounded-lg border
@@ -55,7 +59,7 @@
 
                 <button
                     type="button"
-                    wire:click="exportExcel"
+                    data-file-preview data-autosave-confirm="{{ $exportScope }}" wire:click="exportExcel"
                     wire:loading.attr="disabled"
                     wire:target="exportExcel"
                     class="rounded-lg border
@@ -82,36 +86,38 @@
                     </span>
                 </button>
 
-                <a
-                    href="{{ route(
-                        'reports.grades.pdf',
-                        array_filter([
-                            'academic_year_id' =>
-                                $academicYearId,
-
-                            'semester_id' =>
-                                $semesterId,
-
-                            'classroom_id' =>
-                                $classroomId,
-
-                            'closure' =>
-                                $closureId,
-                        ])
-                    ) }}"
-                    target="_blank"
-                    class="inline-flex items-center
-                        rounded-lg
-                        bg-zinc-900
-                        px-4 py-2
-                        text-sm font-medium
-                        text-white
-                        hover:bg-zinc-800
-                        dark:bg-white
-                        dark:text-zinc-900"
-                 rel="noopener noreferrer">
-                    Export PDF
-                </a>
+                <form action="{{ route('reports.grades.pdf') }}" method="get" target="_blank" rel="noopener noreferrer"
+                    class="flex flex-wrap items-center gap-2">
+                    @foreach (array_filter(['academic_year_id' => $academicYearId, 'semester_id' => $semesterId,
+                        'classroom_id' => $classroomId, 'closure' => $closureId, 'search' => $search, 'review' => 1],
+                        fn ($value) => $value !== null && $value !== '') as $name => $value)
+                        <input type="hidden" name="{{ $name }}" value="{{ $value }}">
+                    @endforeach
+                    <flux:button type="submit" variant="primary" data-autosave-confirm="{{ $exportScope }}">Export PDF</flux:button>
+                    <details wire:key="grade-pdf-options" class="relative">
+                        <summary class="cursor-pointer rounded-lg border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-700">Opsi PDF</summary>
+                        <div class="absolute right-0 z-10 mt-2 w-64 max-w-[85vw] space-y-3 rounded-lg border border-zinc-300 bg-white p-4 text-sm shadow-lg dark:border-zinc-700 dark:bg-zinc-900">
+                            <label class="block">
+                                Ukuran kertas
+                                <select name="paper" class="mt-1 w-full rounded-lg border border-zinc-300 p-2 dark:border-zinc-700">
+                                    <option value="a4">A4 landscape</option>
+                                    <option value="a3">A3 landscape</option>
+                                </select>
+                            </label>
+                            @foreach (['nis' => 'NIS', 'classroom' => 'kelas', 'description' => 'deskripsi',
+                                'weights' => 'bobot komponen', 'signatures' => 'blok penandatangan pada pratinjau'] as $option => $label)
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="hide_{{ $option }}" value="1">
+                                    Sembunyikan {{ $label }}
+                                </label>
+                            @endforeach
+                            <flux:button type="submit" name="issue" value="1" size="sm" data-autosave-confirm="{{ $exportScope }}"
+                                x-on:click="if (!confirm('Terbitkan dan arsipkan PDF ini sebagai dokumen resmi?')) $event.preventDefault()">
+                                Terbitkan PDF resmi
+                            </flux:button>
+                        </div>
+                    </details>
+                </form>
 
             </div>
 
@@ -120,7 +126,7 @@
 
         @error('export')
 
-            <div
+            <div data-file-preview-error
                 class="mt-2 text-sm
                     text-red-600"
             >
@@ -598,7 +604,7 @@
                             as $item
                         )
                             <th class="min-w-32 p-3">
-                                {{ $item->factor->name }}
+                                {{ $item->factor?->name ?? 'Faktor '.$item->assessment_factor_id }}
 
                                 <div class="text-xs font-normal">
                                     {{ number_format(

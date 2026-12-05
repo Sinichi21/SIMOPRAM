@@ -28,6 +28,7 @@ use App\Services\GudepFinancialReportService;
 use App\Services\GudepRkagService;
 use App\Services\Inventory\InventoryStockService;
 use App\Services\ReportVerificationService;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
@@ -39,6 +40,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 use Throwable;
@@ -546,6 +548,63 @@ class GudepFinance extends Component
                 'budget_key' => $allocation->gudep_rkag_id ? $allocation->gudep_rkag_id.':'.$allocation->rkag_entry_key : ''])->all();
     }
 
+    #[Renderless]
+    public function autosave(string $scope, int $id, array $changes): array
+    {
+        $this->authorizeManage();
+        abort_unless($this->editingCashId === $id && $scope === AutosaveChanges::scope('cash-draft', $id), 409);
+
+        try {
+            return DB::transaction(function () use ($id, $changes): array {
+                $this->lockOpenPeriod();
+                $entry = $this->cashEntries()->lockForUpdate()->findOrFail($id);
+                if ($entry->status !== 'draft') {
+                    return ['error' => 'Transaksi harus berstatus draf agar dapat disimpan otomatis.'];
+                }
+
+                $current = [
+                    'cashDescription' => $entry->description,
+                    'cashAmount' => (float) $entry->amount,
+                    'cashReference' => $entry->reference_number ?? '',
+                    'cashNotes' => $entry->notes ?? '',
+                ];
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, $this->cashDraftFieldRules());
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+                $canonical = array_replace($current, $values);
+                if (isset($values['cashAmount']) && $entry->allocations()->sum('amount') > $canonical['cashAmount']) {
+                    return ['error' => 'Total alokasi tidak boleh melebihi nominal transaksi.'];
+                }
+                if ($values !== []) {
+                    $entry->update([
+                        'description' => $canonical['cashDescription'], 'amount' => (int) $canonical['cashAmount'],
+                        'reference_number' => $canonical['cashReference'] === '' ? null : $canonical['cashReference'],
+                        'notes' => $canonical['cashNotes'] === '' ? null : $canonical['cashNotes'],
+                    ]);
+                }
+                foreach ($canonical as $field => $value) {
+                    $this->{$field} = (string) $value;
+                }
+
+                return ['savedAt' => now()->toIso8601String(), 'values' => array_intersect_key($canonical, $changes),
+                    'result' => 'Rp '.number_format($entry->amount, 0, ',', '.')];
+            }, 3);
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
+    }
+
+    private function cashDraftFieldRules(): array
+    {
+        return [
+            'cashDescription' => ['required', 'string', 'max:255'],
+            'cashAmount' => ['required', 'integer', 'min:1', 'max:999999999999'],
+            'cashReference' => ['nullable', 'string', 'max:100'],
+            'cashNotes' => ['nullable', 'string', 'max:3000'],
+        ];
+    }
+
     public function cancelCashDraftEdit(): void
     {
         $this->reset([
@@ -582,10 +641,7 @@ class GudepFinance extends Component
             'cashCategory' => ['required', 'string', 'max:100', Rule::in($this->cashCategoryOptions())],
             'cashFundingSource' => ['nullable', 'string', 'max:100'],
             'cashDate' => ['required', 'date'],
-            'cashDescription' => ['required', 'string', 'max:255'],
-            'cashAmount' => ['required', 'integer', 'min:1', 'max:999999999999'],
-            'cashReference' => ['nullable', 'string', 'max:100'],
-            'cashNotes' => ['nullable', 'string', 'max:3000'],
+            ...$this->cashDraftFieldRules(),
             'cashActivityId' => ['nullable', 'integer', Rule::exists('activities', 'id')
                 ->where('school_id', $this->schoolId())->whereNull('deleted_at')],
             'cashInventoryItemId' => ['nullable', 'integer', Rule::exists('inventory_items', 'id')

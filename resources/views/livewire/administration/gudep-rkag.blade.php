@@ -284,8 +284,8 @@
                     <flux:button wire:click="changeStatus('revise')">Buat revisi</flux:button>
                 @endif
                 @if ($canExport)
-                    <flux:button wire:click="preview({{ $revision->version }})">Pratinjau PDF</flux:button>
-                    <flux:button wire:click="exportExcel({{ $revision->version }})">Ekspor Excel</flux:button>
+                    <flux:button data-file-preview wire:click="preview({{ $revision->version }})">Pratinjau PDF</flux:button>
+                    <flux:button data-file-preview wire:click="exportExcel({{ $revision->version }})">Ekspor Excel</flux:button>
                 @endif
             </div>
         </section>
@@ -306,7 +306,7 @@
                                         <flux:button size="sm" wire:click="publish({{ $history->version }})" wire:confirm="Terbitkan dokumen resmi untuk versi ini?">Terbitkan</flux:button>
                                     @endif
                                     @if ($canExport && $history->id !== $revision->id)
-                                        <flux:button size="sm" wire:click="preview({{ $history->version }})">Pratinjau PDF</flux:button>
+                                        <flux:button size="sm" data-file-preview wire:click="preview({{ $history->version }})">Pratinjau PDF</flux:button>
                                     @endif
                                 </td>
                             </tr>

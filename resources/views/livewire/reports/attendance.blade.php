@@ -25,7 +25,7 @@
 
                 <button
                     type="button"
-                    wire:click="exportCsv"
+                    data-file-preview wire:click="exportCsv"
                     wire:loading.attr="disabled"
                     wire:target="exportCsv"
                     class="rounded-lg border
@@ -55,7 +55,7 @@
 
                 <button
                     type="button"
-                    wire:click="exportExcel"
+                    data-file-preview wire:click="exportExcel"
                     wire:loading.attr="disabled"
                     wire:target="exportExcel"
                     class="rounded-lg border
@@ -86,6 +86,7 @@
                     href="{{ route(
                         'reports.attendance.pdf',
                         array_filter([
+                            'review' => 1,
                             'academic_year_id' =>
                                 $academicYearId,
 

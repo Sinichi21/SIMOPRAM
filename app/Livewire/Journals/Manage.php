@@ -7,6 +7,7 @@ use App\Models\Attendance;
 use App\Models\AttendanceSession;
 use App\Models\Journal;
 use App\Models\JournalAttachment;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +16,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithFileUploads;
@@ -171,6 +173,62 @@ class Manage extends Component
                 'max:8192',
             ],
         ];
+    }
+
+    #[Renderless]
+    public function autosave(string $scope, int $activityId, array $changes): array
+    {
+        $schoolId = app(SchoolContext::class)->id();
+        abort_unless($schoolId && $this->activityId === $activityId && $scope === AutosaveChanges::scope('journal', $activityId), 409);
+
+        try {
+            return DB::transaction(function () use ($schoolId, $activityId, $changes): array {
+                $activity = Activity::query()->where('school_id', $schoolId)->lockForUpdate()->findOrFail($activityId);
+                $journal = Journal::query()->where('activity_id', $activity->id)->lockForUpdate()->first();
+                abort_unless(auth()->user()?->can($journal ? 'journals.update' : 'journals.create'), 403);
+                if ($journal && $journal->status !== 'draft') {
+                    return ['error' => 'Jurnal harus berstatus draft agar dapat disimpan otomatis.'];
+                }
+
+                $rules = array_intersect_key($this->rules(), array_flip([
+                    'objective', 'material', 'activity_description', 'result', 'evaluation', 'follow_up', 'notes',
+                ]));
+                $current = array_replace(array_fill_keys(array_keys($rules), ''),
+                    array_map(fn ($value): string => (string) $value, $journal?->only(array_keys($rules)) ?? []));
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, $rules);
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+
+                if ($values !== []) {
+                    if ($journal) {
+                        $journal->update(array_map(fn (string $value): ?string => $this->nullableText($value), $values)
+                            + ['updated_by' => auth()->id()]);
+                    } else {
+                        $fields = array_replace($current, $values);
+                        validator($fields, ['activity_description' => $rules['activity_description']])->validate();
+                        $session = $this->validateOnly('attendance_session_id')['attendance_session_id'];
+                        $journal = Journal::query()->create(array_map(fn (string $value): ?string => $this->nullableText($value), $fields) + [
+                            'activity_id' => $activity->id,
+                            'attendance_session_id' => $session,
+                            'status' => 'draft',
+                            'created_by' => auth()->id(),
+                            'updated_by' => auth()->id(),
+                        ]);
+                    }
+                }
+                if ($journal) {
+                    $this->journalId = $journal->id;
+                    foreach (array_replace($current, $values) as $field => $value) {
+                        $this->{$field} = $value;
+                    }
+                }
+
+                return ['savedAt' => now()->toIso8601String(), 'values' => array_intersect_key(array_replace($current, $values), $changes)];
+            }, 3);
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
     }
 
     public function save(): void

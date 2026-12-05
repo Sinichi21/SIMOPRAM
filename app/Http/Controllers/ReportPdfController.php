@@ -15,8 +15,11 @@ use App\Services\GradeReportService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Barryvdh\DomPDF\Facade\Pdf;
+use Dompdf\Canvas;
+use Dompdf\FontMetrics;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -163,36 +166,37 @@ class ReportPdfController extends Controller
         |
         */
 
-        $data =
-            $gradeReportService
-                ->getData(
-                    academicYearId: (int) $academicYear->id,
-
-                    semesterId: (int) $semester->id,
-
-                    classroomId: $classroom
-                            ? (int) $classroom->id
-                            : null,
-
-                    search: '',
-
-                    closureId: $closureId
-                );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Proteksi Export
-        |--------------------------------------------------------------------------
-        |
-        | Data live hanya dapat diekspor ketika sudah sinkron.
-        | Snapshot resmi dapat diekspor tanpa pemeriksaan stale.
-        |
-        */
-
-        $gradeReportService
-            ->assertExportable(
-                $data
+        $request->validate([
+            'search' => ['nullable', 'string', 'max:150'],
+            'paper' => ['nullable', 'in:a4,a3'],
+            'hide_nis' => ['sometimes', 'boolean'],
+            'hide_classroom' => ['sometimes', 'boolean'],
+            'hide_description' => ['sometimes', 'boolean'],
+            'hide_weights' => ['sometimes', 'boolean'],
+            'hide_signatures' => ['sometimes', 'boolean'],
+            'issue' => ['sometimes', 'boolean'],
+        ]);
+        $paper = $request->input('paper') ?? 'a4';
+        $issue = $request->boolean('issue');
+        try {
+            $data = $gradeReportService->exportData(
+                (int) $academicYear->id, (int) $semester->id, $classroom?->id, (string) $request->input('search', ''), $closureId,
             );
+        } catch (ValidationException $exception) {
+            abort(422, $exception->validator->errors()->first());
+        }
+
+        $request->attributes->set('file-preview.title', 'Rekap Nilai Semester');
+        $request->attributes->set('file-preview.permission', 'reports.export');
+        $request->attributes->set('file-preview.metadata', array_filter([
+            'Sekolah' => $school->name,
+            'Tahun ajaran' => $academicYear->name,
+            'Semester' => $semester->name,
+            'Kelas' => $classroom?->name ?? 'Semua kelas',
+            'Pencarian' => $request->input('search'),
+            'Kertas' => strtoupper($paper).' landscape',
+            'Sumber data' => $data['isOfficialSnapshot'] ? 'Snapshot Resmi v'.$data['selectedClosure']->version : 'Data Berjalan',
+        ]));
 
         /*
         |--------------------------------------------------------------------------
@@ -230,18 +234,9 @@ class ReportPdfController extends Controller
             ]
             ?? null;
 
-        /*
-        |--------------------------------------------------------------------------
-        | QR Verifikasi Dokumen
-        |--------------------------------------------------------------------------
-        |
-        | Hanya snapshot resmi yang memperoleh kode verifikasi publik.
-        | Setiap download PDF menghasilkan satu kode dokumen yang berbeda.
-        |
-        */
-
+        $verification = null;
         if (
-            $reportSource === 'snapshot'
+            $issue && $reportSource === 'snapshot'
             &&
             $selectedClosure
         ) {
@@ -261,7 +256,7 @@ class ReportPdfController extends Controller
                     'closure_version' => $selectedClosure->version,
                 ],
             ])->save();
-        } else {
+        } elseif ($issue) {
             $verification = $reportVerificationService->issueReportDocument(
                 schoolId: (int) $school->id,
                 documentType: 'grades',
@@ -285,8 +280,8 @@ class ReportPdfController extends Controller
             );
         }
 
-        $verificationUrl = $reportVerificationService->publicUrl($verification);
-        $verificationQrDataUri = $reportVerificationService->qrDataUri($verification);
+        $verificationUrl = $verification ? $reportVerificationService->publicUrl($verification) : null;
+        $verificationQrDataUri = $verification ? $reportVerificationService->qrDataUri($verification) : null;
 
         $pdfData =
             array_merge(
@@ -313,6 +308,12 @@ class ReportPdfController extends Controller
                                 ? 'Snapshot Resmi'
                                 : 'Data Berjalan',
 
+                    'paper' => $paper,
+                    'showNis' => ! $request->boolean('hide_nis'),
+                    'showClassroom' => ! $request->boolean('hide_classroom'),
+                    'showDescription' => ! $request->boolean('hide_description'),
+                    'showWeights' => ! $request->boolean('hide_weights'),
+                    'showSignatures' => $issue || ! $request->boolean('hide_signatures'),
                     'verification' => $verification,
 
                     'verificationUrl' => $verificationUrl,
@@ -320,26 +321,6 @@ class ReportPdfController extends Controller
                     'verificationQrDataUri' => $verificationQrDataUri,
                 ]
             );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Generate PDF
-        |--------------------------------------------------------------------------
-        |
-        | Tetap menggunakan regular controller response agar binary PDF tidak
-        | dikembalikan melalui Livewire.
-        |
-        */
-
-        $pdf =
-            Pdf::loadView(
-                'reports.pdf.grades',
-                $pdfData
-            )
-                ->setPaper(
-                    'a4',
-                    'portrait'
-                );
 
         /*
         |--------------------------------------------------------------------------
@@ -376,31 +357,44 @@ class ReportPdfController extends Controller
             .$filenameTimestamp
             .'.pdf';
 
-        /*
-        |--------------------------------------------------------------------------
-        | Snapshot Resmi: Simpan Binary Pertama
-        |--------------------------------------------------------------------------
-        |
-        | Binary yang dikirim pada download pertama adalah binary yang sama
-        | dengan binary yang disimpan ke private storage. Download ulang tidak
-        | menjalankan DomPDF lagi.
-        |--------------------------------------------------------------------------
-        */
-
         try {
+            $pdf = Pdf::loadView('reports.pdf.grades', $pdfData)->setPaper($paper, 'landscape');
+            $pdf->render();
+            $pdf->getDomPDF()->getCanvas()->page_script(static function (
+                int $page, int $pageCount, Canvas $canvas, FontMetrics $fonts
+            ) use ($issue): void {
+                $font = $fonts->getFont('DejaVu Sans', 'normal');
+                $label = "Halaman {$page} dari {$pageCount}";
+                $width = $canvas->get_width();
+                $height = $canvas->get_height();
+                $margin = 10 * 72 / 25.4;
+                $footerY = $height - 21;
+                $color = [0.24, 0.29, 0.27];
+                if (! $issue) {
+                    $canvas->line($margin, $footerY - 5, $width - $margin, $footerY - 5, $color, 0.4);
+                    $canvas->text($margin, $footerY, 'SIMPRAM | Rekapitulasi Nilai Kepramukaan', $font, 7, $color);
+                }
+                $canvas->text($width - $margin - $fonts->getTextWidth($label, $font, 7), $footerY, $label, $font, 7, $color);
+            });
             $binary = $pdf->output();
 
-            $reportVerificationService->archivePdf(
-                verification: $verification,
-                binary: $binary,
-                filename: $filename,
-                signatoryUserIds: [
-                    $documentSetting?->principal_signatory_user_id,
-                    $documentSetting?->responsible_signatory_user_id,
-                ]
-            );
+            if ($verification) {
+                $reportVerificationService->archivePdf(
+                    verification: $verification,
+                    binary: $binary,
+                    filename: $filename,
+                    signatoryUserIds: [
+                        $documentSetting?->principal_signatory_user_id,
+                        $documentSetting?->responsible_signatory_user_id,
+                    ]
+                );
+                $request->attributes->set('file-preview.archive', $verification->code);
+            }
         } catch (Throwable $exception) {
-            $reportVerificationService->discardFailedIssue($verification);
+            if ($verification) {
+                $reportVerificationService->discardFailedIssue($verification);
+            }
+
             throw $exception;
         }
 
@@ -818,6 +812,10 @@ class ReportPdfController extends Controller
             $reportVerificationService->discardFailedIssue($verification);
             throw $exception;
         }
+
+        $request->attributes->set('file-preview.archive', $verification->code);
+        $request->attributes->set('file-preview.title', $verification->title);
+        $request->attributes->set('file-preview.permission', 'reports.export');
 
         return response(
             $binary,

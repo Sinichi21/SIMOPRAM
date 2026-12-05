@@ -2,7 +2,7 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div><flux:heading size="xl">Rekap Absensi Detail</flux:heading><flux:text>Tanggal pertemuan dikelompokkan per bulan dan semester.</flux:text></div>
         <div class="flex gap-2"><flux:button :href="route('reports.attendance')" wire:navigate>Rekap Ringkas</flux:button>
-        @can('reports.export') <flux:button wire:click="exportExcel" variant="primary" :disabled="$filterError !== null">Ekspor Excel</flux:button> @endcan</div>
+        @can('reports.export') <flux:button data-file-preview wire:click="exportExcel" variant="primary" :disabled="$filterError !== null">Ekspor Excel</flux:button> @endcan</div>
     </div>
     <div class="grid gap-4 rounded-xl border border-zinc-200 p-4 md:grid-cols-3 dark:border-zinc-700">
         <flux:select wire:model.live="academicYearId" label="Tahun ajaran"><option value="">Pilih tahun ajaran</option>@foreach ($years as $year)<option value="{{ $year->id }}">{{ $year->name }}</option>@endforeach</flux:select>

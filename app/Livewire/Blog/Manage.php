@@ -9,11 +9,14 @@ use App\Notifications\BlogModeration;
 use App\Policies\BlogPolicy;
 use App\Services\BlogService;
 use App\Services\RichText;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Livewire\WithFileUploads;
@@ -108,6 +111,50 @@ class Manage extends Component
             $post->only(['title', 'slug', 'excerpt', 'content', 'category_id', 'image_alt', 'image_caption', 'seo_title', 'seo_description']),
             ['tags' => $id ? $post->tags()->pluck('blog_terms.id')->all() : []]);
         $this->editing = true;
+    }
+
+    #[Renderless]
+    public function autosave(string $scope, int $postId, array $changes, BlogService $blog): array
+    {
+        $this->authorizeView();
+        abort_unless($this->postId === $postId && $scope === AutosaveChanges::scope('blog', $postId), 409);
+        $user = auth()->user();
+        $blog->authorize($user, $this->schoolId, 'update');
+
+        try {
+            return DB::transaction(function () use ($user, $postId, $changes, $blog): array {
+                $post = BlogPost::ownedBy($this->schoolId)->lockForUpdate()->findOrFail($postId);
+                if ($post->status !== 'draft') {
+                    return ['error' => 'Artikel harus berstatus draft agar dapat disimpan otomatis.'];
+                }
+
+                $rules = [
+                    'title' => 'required|string|max:180',
+                    'excerpt' => 'nullable|string|max:500',
+                    'content' => RichText::rules(20000, required: true),
+                ];
+                $current = array_map(fn ($value): string => (string) $value, $post->only(array_keys($rules)));
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, $rules);
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+
+                if (isset($values['content'])) {
+                    $values['content'] = RichText::stored($values['content']) ?? '';
+                }
+                if (array_diff_assoc($values, $current) !== []) {
+                    $input = $post->only(['title', 'slug', 'excerpt', 'content', 'category_id', 'image_alt', 'image_caption', 'seo_title', 'seo_description']);
+                    $input['tags'] = $post->tags()->pluck('blog_terms.id')->all();
+                    $post = $blog->save($user, $this->schoolId, $postId, array_replace($input, $values), null, false);
+                }
+                $canonical = array_map(fn ($value): string => (string) $value, $post->only(array_keys($rules)));
+                $this->article = array_replace($this->article, $canonical);
+
+                return ['savedAt' => now()->toIso8601String(), 'values' => array_intersect_key($canonical, $changes)];
+            });
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
     }
 
     public function save(BlogService $blog): void

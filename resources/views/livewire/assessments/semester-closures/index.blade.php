@@ -456,7 +456,7 @@
 
                             <button
                                 type="button"
-                                wire:click="lockSemester"
+                                data-autosave-confirm="{{ json_encode([\App\Support\AutosaveChanges::scope('semester', $config->id)]) }}" wire:click="lockSemester"
                                 wire:confirm="Kunci semester dan buat snapshot nilai resmi? Setelah terkunci, data penilaian periode ini tidak boleh diubah tanpa membuka semester."
                                 wire:loading.attr="disabled"
                                 wire:target="lockSemester"

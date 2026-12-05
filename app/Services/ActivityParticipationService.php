@@ -26,12 +26,12 @@ class ActivityParticipationService
     }
 
     /** @param array<int, array{points: mixed, notes?: string|null}> $entries */
-    public function save(Activity $activity, AssessmentConfig $config, int $factorId, float $targetPoints, array $entries): void
+    public function save(Activity $activity, AssessmentConfig $config, int $factorId, float $targetPoints, array $entries, bool $onlyChangedStudents = false): void
     {
         abort_unless(auth()->user()?->can('activity_assessments.score'), 403);
         abort_unless(app(SchoolContext::class)->id() === $activity->school_id && $config->school_id === $activity->school_id, 404);
 
-        DB::transaction(function () use ($activity, $config, $factorId, $targetPoints, $entries): void {
+        DB::transaction(function () use ($activity, $config, $factorId, $targetPoints, $entries, $onlyChangedStudents): void {
             $config = AssessmentConfig::query()->lockForUpdate()->findOrFail($config->id);
             app(SemesterClosureService::class)->assertOpen($config->academic_year_id, $config->semester_id);
             if (! $config->is_active || $config->academic_year_id !== $activity->academic_year_id
@@ -45,11 +45,11 @@ class ActivityParticipationService
             }
             Validator::make(['target' => $targetPoints, 'entries' => $entries], [
                 'target' => ['required', 'numeric', 'min:0.01', 'max:1000000'],
-                'entries' => ['required', 'array'], 'entries.*' => ['array:points,notes'],
+                'entries' => ['present', 'array'], 'entries.*' => ['array:points,notes'],
                 'entries.*.points' => ['required', 'numeric', 'min:0', 'max:1000000'],
                 'entries.*.notes' => ['nullable', 'string', 'max:1000'],
             ])->validate();
-            if (collect(array_keys($entries))->diff($this->students($activity)->pluck('id'))->isNotEmpty()) {
+            if ($this->students($activity)->whereKey(array_keys($entries))->count() !== count($entries)) {
                 throw ValidationException::withMessages(['entries' => 'Siswa tidak termasuk peserta kegiatan ini.']);
             }
             $config->update(['participation_factor_id' => $factorId, 'participation_target_points' => $targetPoints]);
@@ -58,7 +58,7 @@ class ActivityParticipationService
                     'assessment_config_id' => $config->id, 'activity_id' => $activity->id, 'student_id' => $studentId,
                 ], ['points' => $entry['points'], 'notes' => $entry['notes'] ?? null, 'entered_by' => auth()->id()]);
             }
-            $this->sync($config);
+            $this->sync($config, $onlyChangedStudents ? array_keys($entries) : null);
             app(AssessmentAuditService::class)->record(
                 action: 'participation.saved', subject: $activity, description: 'Poin keaktifan kegiatan disimpan.',
                 metadata: ['assessment_config_id' => $config->id, 'student_count' => count($entries), 'target_points' => $targetPoints],
@@ -67,7 +67,7 @@ class ActivityParticipationService
         });
     }
 
-    public function sync(AssessmentConfig $config): int
+    public function sync(AssessmentConfig $config, ?array $studentIds = null): int
     {
         if (! $config->participation_factor_id || ! $config->participation_target_points) {
             return 0;
@@ -78,6 +78,7 @@ class ActivityParticipationService
             return 0;
         }
         $totals = ActivityParticipation::query()->where('assessment_config_id', $config->id)
+            ->when($studentIds !== null, fn ($query) => $query->whereIn('student_id', $studentIds))
             ->whereHas('activity')->selectRaw('student_id, SUM(points) AS total_points')->groupBy('student_id')->get();
         foreach ($totals as $total) {
             app(StudentScoreWriter::class)->writeAutomatic(

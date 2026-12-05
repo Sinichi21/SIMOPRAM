@@ -29,6 +29,10 @@ jobs:
       SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
       SSH_USER: ${{ secrets.STAGING_SSH_USER }}
       APP_DIR: ${{ secrets.STAGING_APP_DIR }}
+      HEALTH_BASE_URL: ${{ vars.STAGING_HEALTH_BASE_URL }}
+      FPM_USER: ${{ vars.STAGING_FPM_USER || 'www-data' }}
+      FPM_GROUP: ${{ vars.STAGING_FPM_GROUP }}
+      ROLLBACK_SAFE_MIGRATIONS: ${{ vars.STAGING_ROLLBACK_SAFE_MIGRATIONS || '0' }}
       RELEASE_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
@@ -52,6 +56,7 @@ jobs:
           : "${SSH_HOST:?Set STAGING_SSH_HOST}"
           : "${SSH_USER:?Set STAGING_SSH_USER}"
           : "${APP_DIR:?Set STAGING_APP_DIR}"
+          : "${HEALTH_BASE_URL:?Set STAGING_HEALTH_BASE_URL to the canonical VPS Nginx origin}"
 
           if ! [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]; then
               echo "::error::STAGING_SSH_HOST tidak valid"
@@ -70,6 +75,14 @@ jobs:
 
           if ! [[ "$APP_DIR" =~ ^/[a-zA-Z0-9_./-]+$ ]] || [[ "$APP_DIR" == "/" ]]; then
               echo "::error::STAGING_APP_DIR tidak valid"
+              exit 1
+          fi
+
+          if ! [[ "$HEALTH_BASE_URL" =~ ^https?://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ &&
+                  "$FPM_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ &&
+                  "$FPM_GROUP" =~ ^([a-zA-Z_][a-zA-Z0-9_-]*)?$ &&
+                  "$ROLLBACK_SAFE_MIGRATIONS" =~ ^[01]$ ]]; then
+              echo '::error::Invalid Nginx origin, PHP-FPM identity, or migration compatibility setting.'
               exit 1
           fi
 
@@ -107,10 +120,10 @@ jobs:
             simopram-release.tar.gz \
             "${SSH_USER}@${SSH_HOST}:/tmp/simopram-${RELEASE_ID}.tar.gz"
 
-      - name: Activate release
+      - name: Deploy and verify through Nginx
         run: |
           ssh -o BatchMode=yes -o ConnectTimeout=15 -p "${SSH_PORT:-22}" "${SSH_USER}@${SSH_HOST}" \
-            "APP_DIR='$APP_DIR' ARCHIVE='/tmp/simopram-${RELEASE_ID}.tar.gz' RELEASE_ID='$RELEASE_ID' bash -s" < scripts/deploy.sh
+            "APP_DIR='$APP_DIR' ARCHIVE='/tmp/simopram-${RELEASE_ID}.tar.gz' RELEASE_ID='$RELEASE_ID' HEALTH_BASE_URL='$HEALTH_BASE_URL' FPM_USER='$FPM_USER' FPM_GROUP='$FPM_GROUP' ROLLBACK_SAFE_MIGRATIONS='$ROLLBACK_SAFE_MIGRATIONS' bash -s" < scripts/deploy.sh
 
       - name: Remove local SSH credentials
         if: always()

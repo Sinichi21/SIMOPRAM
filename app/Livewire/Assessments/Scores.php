@@ -7,10 +7,16 @@ use App\Models\FinalGrade;
 use App\Models\ScoutLevel;
 use App\Models\Student;
 use App\Models\StudentScore;
+use App\Services\AssessmentAuditService;
 use App\Services\AssessmentService;
 use App\Services\SemesterClosureService;
+use App\Support\AutosaveChanges;
+use App\Support\SchoolContext;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
+use Livewire\Attributes\Renderless;
 use Livewire\Component;
 
 class Scores extends Component
@@ -149,6 +155,68 @@ class Scores extends Component
             'success',
             'Nilai kehadiran berhasil diperbarui dari data absensi.'
         );
+    }
+
+    #[Renderless]
+    public function autosave(string $scope, int $studentId, array $changes, AssessmentService $service): array
+    {
+        abort_unless(auth()->user()?->can('assessments.scores.manage'), 403);
+        abort_unless(app(SchoolContext::class)->id() && $this->configId
+            && $scope === AutosaveChanges::scope('semester', $this->configId), 409);
+
+        try {
+            return DB::transaction(function () use ($studentId, $changes, $service): array {
+                $config = AssessmentConfig::query()->with('items.factor')->lockForUpdate()->findOrFail($this->configId);
+                app(SemesterClosureService::class)->assertOpen($config->academic_year_id, $config->semester_id);
+                $student = Student::query()->where('status', 'active')
+                    ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $config->academic_year_id))
+                    ->findOrFail($studentId);
+                $scores = StudentScore::query()->where('assessment_config_id', $config->id)
+                    ->where('student_id', $student->id)->lockForUpdate()->get()->keyBy('assessment_factor_id');
+                $rules = $config->items
+                    ->filter(fn ($item): bool => $item->factor->source_type === 'manual'
+                        && (int) $config->participation_factor_id !== (int) $item->assessment_factor_id
+                        && ($scores->get($item->assessment_factor_id)?->source ?? 'manual') === 'manual')
+                    ->mapWithKeys(fn ($item): array => [$item->assessment_factor_id => 'nullable|numeric|min:0|max:100'])->all();
+                $current = $scores->pluck('score', 'assessment_factor_id')->all();
+                ['values' => $values, 'conflicts' => $conflicts] = AutosaveChanges::compare($changes, $current, $rules);
+
+                if ($conflicts !== []) {
+                    return ['conflicts' => $conflicts];
+                }
+
+                foreach ($values as $factorId => $value) {
+                    if ($value === null) {
+                        $scores->get($factorId)?->delete();
+                    } else {
+                        $service->saveManualScore($config, $student, $factorId, $value, $scores->get($factorId)?->notes);
+                    }
+                    $this->scores[$studentId][$factorId] = $value;
+                }
+
+                $grade = FinalGrade::query()->where('assessment_config_id', $config->id)
+                    ->where('student_id', $studentId)->first();
+
+                if ($values !== []) {
+                    $grade = $service->recalculateIfComplete($config, $student);
+
+                    app(AssessmentAuditService::class)->record('semester_score.updated', $student,
+                        oldValues: array_replace(array_fill_keys(array_keys($values), null), array_intersect_key($current, $values)),
+                        newValues: $values, metadata: ['assessment_config_id' => $config->id], module: 'semester_score');
+                }
+
+                return [
+                    'savedAt' => now()->toIso8601String(),
+                    'result' => $grade?->calculated_at ? number_format($grade->final_score, 2) : 'Belum Lengkap',
+                    'grade' => $grade?->calculated_at ? $grade->letter_grade : null,
+                    'description' => $grade?->calculated_at ? $grade->description : null,
+                    'complete' => $grade?->calculated_at !== null,
+                    'values' => array_intersect_key(array_replace($current, $values), $changes),
+                ];
+            }, 3);
+        } catch (ValidationException $exception) {
+            return ['error' => $exception->validator->errors()->first()];
+        }
     }
 
     public function saveStudent(
@@ -440,13 +508,16 @@ class Scores extends Component
             ->groupBy('student_id')
             ->map(fn (Collection $scores): Collection => $scores->keyBy('assessment_factor_id'));
 
+        $semesterLocked = $selectedConfig?->semester_id && app(SemesterClosureService::class)
+            ->isLocked($selectedConfig->academic_year_id, $selectedConfig->semester_id);
+
         return view(
             'livewire.assessments.scores',
             compact(
                 'configs',
                 'selectedConfig',
                 'students',
-                'finalGrades', 'scoutLevels', 'automaticScores'
+                'finalGrades', 'scoutLevels', 'automaticScores', 'semesterLocked'
             )
         );
     }

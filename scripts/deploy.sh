@@ -1,14 +1,27 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Keep files/directories created by the deployment group-writable.
-# Runtime ownership/permissions must still be provisioned on the VPS so both
-# the deploy user and the PHP-FPM/queue user can write to shared/storage.
-umask 0002
+# Application files remain readable by Nginx. Runtime cache permissions are explicit.
+umask 0022
 
 : "${APP_DIR:?APP_DIR is required}"
 ARCHIVE="${ARCHIVE:-/tmp/simopram-release.tar.gz}"
 RELEASE_ID="${RELEASE_ID:-$(date -u +%Y%m%d%H%M%S)}"
+FPM_USER="${FPM_USER:-www-data}"
+PHP_BIN="${PHP_BIN:-/usr/bin/php8.3}"
+HEALTH_BASE_URL="${HEALTH_BASE_URL:-}"
+ROLLBACK_SAFE_MIGRATIONS="${ROLLBACK_SAFE_MIGRATIONS:-0}"
+
+if [[ "$(id -u)" == 0 || "$(id -u "$FPM_USER")" == 0 ]]; then
+  echo 'Deployment and PHP-FPM must both use non-root accounts.' >&2
+  exit 1
+fi
+FPM_GROUP="${FPM_GROUP:-$(id -gn "$FPM_USER")}"
+if [[ "${PREFLIGHT_ONLY:-0}" != 1 && ! "$HEALTH_BASE_URL" =~ ^https?://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]]; then
+  echo 'Set HEALTH_BASE_URL to the canonical Nginx origin, with no path.' >&2
+  exit 1
+fi
+[[ "$ROLLBACK_SAFE_MIGRATIONS" == 0 || "$ROLLBACK_SAFE_MIGRATIONS" == 1 ]] || exit 1
 
 [[ "$APP_DIR" == /* && "$APP_DIR" != "/" ]] || {
   echo "APP_DIR must be an absolute application directory."
@@ -41,7 +54,10 @@ SHARED_DIR="$APP_DIR/shared"
 CURRENT_LINK="$APP_DIR/current"
 RELEASE_DIR="$RELEASES_DIR/$RELEASE_ID"
 NEXT_LINK="$APP_DIR/.current-$RELEASE_ID"
+exec 9>"$APP_DIR/.deploy.lock"
+flock -n 9 || { echo 'Another deployment holds the application lock.' >&2; exit 1; }
 PREVIOUS_RELEASE=""
+RELEASE_MARKER=""
 MAINTENANCE=0
 ACTIVATED=0
 STAGE="Prepare release"
@@ -53,6 +69,35 @@ run_stage() {
   "$@"
 }
 
+http_health() {
+  local route status
+  for route in /up / /login; do
+    status="$(curl --silent --show-error --max-time 15 --output /dev/null --write-out '%{http_code}' \
+      --noproxy '*' --connect-to '::127.0.0.1:' --header 'Cache-Control: no-cache' \
+      "${HEALTH_BASE_URL%/}$route?deploy=$RELEASE_ID-$RANDOM")" || return 1
+    echo "[$RELEASE_ID] GET $route returned HTTP $status"
+    [[ "$status" == 200 ]] || return 1
+  done
+}
+
+verify_http_release() {
+  local served_release
+  served_release="$(curl --fail --silent --show-error --max-time 15 --noproxy '*' \
+    --connect-to '::127.0.0.1:' "${HEALTH_BASE_URL%/}/$(basename "$RELEASE_MARKER")")" || return 1
+  if [[ "$served_release" != "$RELEASE_ID" ]]; then
+    echo 'Nginx did not serve the newly activated release.' >&2
+    return 1
+  fi
+}
+
+as_fpm() {
+  if [[ "$(id -un)" == "$FPM_USER" && "$(id -gn)" == "$FPM_GROUP" ]]; then
+    "$@"
+  else
+    sudo -n -u "$FPM_USER" -g "$FPM_GROUP" -- "$@"
+  fi
+}
+
 if [[ -e "$CURRENT_LINK" && ! -L "$CURRENT_LINK" ]]; then
   echo "$CURRENT_LINK must be a symlink, not a directory."
   exit 1
@@ -60,10 +105,13 @@ fi
 
 if [[ -L "$CURRENT_LINK" ]]; then
   PREVIOUS_RELEASE="$(readlink -f "$CURRENT_LINK")"
-  [[ -f "$PREVIOUS_RELEASE/artisan" ]] || {
+  [[ "$(dirname "$PREVIOUS_RELEASE")" == "$RELEASES_DIR" && -f "$PREVIOUS_RELEASE/artisan" ]] || {
     echo "Current release is invalid."
     exit 1
   }
+  if [[ "${PREFLIGHT_ONLY:-0}" != 1 ]]; then
+    run_stage 'Verify current release is healthy enough to be the rollback target' http_health
+  fi
 fi
 
 [[ ! -e "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || {
@@ -94,14 +142,25 @@ rollback() {
   fi
 
   if [[ "$MAINTENANCE" == 1 ]]; then
-    if (cd "${PREVIOUS_RELEASE:-$RELEASE_DIR}" && php artisan up --no-interaction); then
+    if (cd "${PREVIOUS_RELEASE:-$RELEASE_DIR}" && "$PHP_BIN" artisan up --no-interaction); then
       echo "[$RELEASE_ID] Maintenance mode cleared."
     else
       echo "[$RELEASE_ID] Failed to clear maintenance mode during rollback." >&2
     fi
   fi
 
+  if [[ "$ACTIVATED" == 1 && -n "$PREVIOUS_RELEASE" && "$(readlink -f "$CURRENT_LINK")" == "$PREVIOUS_RELEASE" ]]; then
+    if http_health; then
+      echo "[$RELEASE_ID] Restored release passed HTTP checks."
+    else
+      echo "[$RELEASE_ID] Restored release failed HTTP checks; inspect the database and server logs." >&2
+    fi
+  fi
+
   rm -f "$NEXT_LINK"
+  if [[ -n "$RELEASE_MARKER" ]]; then
+    rm -f -- "$RELEASE_MARKER"
+  fi
   exit "$status"
 }
 
@@ -115,22 +174,25 @@ trap 'status=$?; if [[ $status -ne 0 ]]; then rollback "$status"; fi' EXIT
 # IMPORTANT:
 # - shared/storage survives every release switch.
 # - Livewire temporary uploads use storage/app/private/livewire-tmp.
-# - Journal attachments are stored under storage/app/public/journals.
+# - New journal attachments use private/journal-uploads; older files use public/journals.
 # -----------------------------------------------------------------------------
 mkdir -p "$RELEASES_DIR" "$RELEASE_DIR"
 
-mkdir -p \
+(umask 0002; mkdir -p \
+  "$SHARED_DIR/storage/app/private/journal-uploads" \
   "$SHARED_DIR/storage/app/private/livewire-tmp" \
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
-  "$SHARED_DIR/storage/logs"
+  "$SHARED_DIR/storage/framework/views" \
+  "$SHARED_DIR/storage/logs")
 
 # Fail before maintenance/migrations if the deployment user cannot write to
 # runtime storage. Server provisioning must ensure PHP-FPM/queue workers share
 # compatible group/ACL access to these same directories.
-for runtime_directory in \
+shared_runtime_directories=(
   "$SHARED_DIR/storage/app/private" \
+  "$SHARED_DIR/storage/app/private/journal-uploads" \
   "$SHARED_DIR/storage/app/private/livewire-tmp" \
   "$SHARED_DIR/storage/app/public" \
   "$SHARED_DIR/storage/app/public/journals" \
@@ -139,7 +201,8 @@ for runtime_directory in \
   "$SHARED_DIR/storage/framework/sessions" \
   "$SHARED_DIR/storage/framework/views" \
   "$SHARED_DIR/storage/logs"
-do
+)
+for runtime_directory in "${shared_runtime_directories[@]}"; do
   if ! write_probe="$(mktemp "$runtime_directory/.deploy-write-XXXXXX")"; then
     echo "Deployment user cannot write to $runtime_directory."
     echo "Ask the VPS administrator to grant the deployment user and web/worker users shared group or ACL access to this directory."
@@ -153,7 +216,7 @@ done
 # Extract and validate the immutable release artifact.
 # -----------------------------------------------------------------------------
 echo "Preparing release $RELEASE_ID"
-tar -xzf "$ARCHIVE" -C "$RELEASE_DIR"
+tar --no-same-owner --no-same-permissions -xzf "$ARCHIVE" -C "$RELEASE_DIR"
 
 [[ -f "$RELEASE_DIR/artisan" ]] || {
   echo "Invalid release: artisan is missing."
@@ -184,23 +247,99 @@ tar -xzf "$ARCHIVE" -C "$RELEASE_DIR"
 ln -s "$SHARED_DIR/storage" "$RELEASE_DIR/storage"
 ln -s "$SHARED_DIR/.env" "$RELEASE_DIR/.env"
 
-mkdir -p "$RELEASE_DIR/bootstrap/cache/views"
-chmod -R ug+rwX "$RELEASE_DIR/bootstrap/cache"
-export VIEW_COMPILED_PATH="$RELEASE_DIR/bootstrap/cache/views"
+cache_directory="$RELEASE_DIR/bootstrap/cache"
+VIEW_COMPILED_PATH="$cache_directory/views"
+[[ ! -L "$cache_directory" && ! -e "$VIEW_COMPILED_PATH" && ! -L "$VIEW_COMPILED_PATH" ]] || {
+  echo 'The release must ship without a compiled Blade cache.' >&2
+  exit 1
+}
+mkdir -p "$VIEW_COMPILED_PATH/livewire"
+chgrp "$FPM_GROUP" "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
+chmod 2770 "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
+export VIEW_COMPILED_PATH
 
 cd "$RELEASE_DIR"
 
+probe_runtime() {
+  as_fpm "$PHP_BIN" -r '
+    foreach (array_slice($argv, 1) as $directory) {
+        try {
+            $file = @tempnam($directory, ".fpm-probe-");
+            if ($file === false) {
+                throw new RuntimeException("PHP cannot create a temporary file");
+            }
+            try {
+                if (dirname($file) !== realpath($directory)) {
+                    throw new RuntimeException("PHP used a fallback temp directory");
+                }
+                if (file_put_contents($file, "runtime write check") === false || !rename($file, $file . ".renamed")) {
+                    throw new RuntimeException("PHP cannot write and rename a runtime file");
+                }
+                $file .= ".renamed";
+            } finally {
+                unlink($file);
+            }
+        } catch (Throwable $exception) {
+            fwrite(STDERR, "FPM runtime path {$directory}: {$exception->getMessage()}\n");
+            exit(1);
+        }
+    }
+  ' -- "$@"
+}
+
+verify_cache_paths() {
+  "$PHP_BIN" -r '
+    require "vendor/autoload.php";
+    $app = require "bootstrap/app.php";
+    (new Illuminate\Foundation\Bootstrap\LoadEnvironmentVariables)->bootstrap($app);
+    foreach (["Config", "Routes", "Events", "Packages", "Services"] as $name) {
+        if (dirname($app->{"getCached" . $name . "Path"}()) !== $argv[1]) {
+            fwrite(STDERR, "Laravel {$name} cache must stay in the release bootstrap/cache directory.\n");
+            exit(1);
+        }
+    }
+  ' -- "$cache_directory"
+}
+
 run_stage "Check PHP platform requirements" composer check-platform-reqs --no-dev
-php -r 'printf("PHP %s | PCRE %s | JIT %s\n", PHP_VERSION, PCRE_VERSION, ini_get("pcre.jit") ? "on" : "off");'
-run_stage "Discover packages" php artisan package:discover --no-interaction
-run_stage "Cache configuration" php artisan config:cache --no-interaction
-run_stage "Cache routes" php artisan route:cache --no-interaction
-run_stage "Compile Blade views" php artisan view:cache -vvv --no-interaction || {
+run_stage 'Verify release-local Laravel cache paths' verify_cache_paths
+run_stage 'Check runtime write access as PHP-FPM user' probe_runtime \
+  "${shared_runtime_directories[@]}" "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
+
+# Laravel uses the caller's umask when publishing compiled files via rename.
+umask 0007
+run_stage "Discover packages" "$PHP_BIN" artisan package:discover --no-interaction
+run_stage "Cache configuration" "$PHP_BIN" artisan config:cache --no-interaction
+run_stage "Cache routes" "$PHP_BIN" artisan route:cache --no-interaction
+run_stage "Compile Blade views" "$PHP_BIN" artisan view:cache -vvv --no-interaction || {
   status=$?
-  php -d zend.exception_ignore_args=0 artisan view:diagnose --no-interaction || true
+  "$PHP_BIN" artisan view:diagnose --no-interaction || true
   exit "$status"
 }
-run_stage "Link persistent uploads" php artisan storage:link --no-interaction
+mkdir -p "$VIEW_COMPILED_PATH/livewire"
+chmod 2770 "$VIEW_COMPILED_PATH/livewire"
+run_stage 'Verify cached configuration and compiled views as PHP-FPM user' as_fpm "$PHP_BIN" -r '
+  require "vendor/autoload.php";
+  $config = require $argv[1] . "/config.php";
+  if (($config["view"]["compiled"] ?? null) !== $argv[1] . "/views" || ($config["app"]["debug"] ?? true)) {
+      fwrite(STDERR, "The release has an invalid compiled view path or APP_DEBUG is enabled.\n");
+      exit(1);
+  }
+  $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($argv[1], FilesystemIterator::SKIP_DOTS));
+  foreach ($files as $file) {
+      if (!$file->isReadable()) {
+          fwrite(STDERR, "PHP-FPM cannot read {$file->getPathname()}\n");
+          exit(1);
+      }
+  }
+' -- "$cache_directory"
+run_stage 'Recheck Livewire compiled directory after view:cache' probe_runtime "$VIEW_COMPILED_PATH/livewire"
+umask 0022
+run_stage "Link persistent uploads" "$PHP_BIN" artisan storage:link --no-interaction
+[[ -L public/storage && "$(readlink -f public/storage)" == "$(readlink -f "$SHARED_DIR/storage/app/public")" ]] || {
+  echo 'public/storage must point to persistent public uploads.' >&2
+  exit 1
+}
 
 if [[ "${PREFLIGHT_ONLY:-0}" == 1 ]]; then
   echo "[$RELEASE_ID] Preflight completed in $RELEASE_DIR."
@@ -210,18 +349,31 @@ fi
 # -----------------------------------------------------------------------------
 # Maintenance window + database preparation.
 # -----------------------------------------------------------------------------
+if [[ -n "$PREVIOUS_RELEASE" ]]; then
+  migration_status=0
+  run_stage 'Check pending migrations before maintenance' "$PHP_BIN" artisan migrate:status --pending=42 --no-interaction || migration_status=$?
+  if [[ "$migration_status" == 42 && "$ROLLBACK_SAFE_MIGRATIONS" != 1 ]]; then
+    echo 'Pending migrations. Enable ROLLBACK_SAFE_MIGRATIONS only after confirming the current release supports the resulting schema.' >&2
+    exit 1
+  elif [[ "$migration_status" != 0 && "$migration_status" != 42 ]]; then
+    exit "$migration_status"
+  fi
+fi
+
 MAINTENANCE=1
-run_stage "Enter maintenance mode" php artisan down --retry=60 --no-interaction
-run_stage "Run database migrations" php artisan migrate --force --no-interaction
+run_stage "Enter maintenance mode" "$PHP_BIN" artisan down --retry=60 --no-interaction
+run_stage "Run database migrations" "$PHP_BIN" artisan migrate --force --no-interaction
 
 # -----------------------------------------------------------------------------
 # Atomic release activation.
 # -----------------------------------------------------------------------------
 STAGE="Activate release"
 echo "[$RELEASE_ID] $STAGE"
+RELEASE_MARKER="$RELEASE_DIR/public/deploy-health-$RELEASE_ID-$RANDOM.txt"
+printf '%s\n' "$RELEASE_ID" > "$RELEASE_MARKER"
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
-mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
 ACTIVATED=1
+mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
 
 # Sanity check: current/storage must still resolve to shared/storage.
 CURRENT_STORAGE="$(readlink -f "$CURRENT_LINK/storage")"
@@ -234,9 +386,12 @@ if [[ "$CURRENT_STORAGE" != "$SHARED_STORAGE" ]]; then
   exit 1
 fi
 
-run_stage "Restart queue workers" php artisan queue:restart --no-interaction
-run_stage "Leave maintenance mode" php artisan up --no-interaction
+run_stage "Leave maintenance mode" "$PHP_BIN" artisan up --no-interaction
 MAINTENANCE=0
+run_stage 'Confirm Nginx serves the new release' verify_http_release
+run_stage 'Check Nginx and PHP-FPM after activation' http_health
+run_stage "Restart queue workers" "$PHP_BIN" artisan queue:restart --no-interaction
+rm -f -- "$RELEASE_MARKER"
 
 trap - ERR INT TERM EXIT
 rm -f "$ARCHIVE"

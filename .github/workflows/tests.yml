@@ -87,14 +87,15 @@ jobs:
           composer check-platform-reqs --no-dev
           php -r 'printf("PHP %s | PCRE %s | JIT %s\n", PHP_VERSION, PCRE_VERSION, ini_get("pcre.jit") ? "on" : "off");'
           rm -f bootstrap/cache/packages.php bootstrap/cache/services.php
-          export VIEW_COMPILED_PATH="$RUNNER_TEMP/simopram-compiled-views"
+          export VIEW_COMPILED_PATH="$PWD/bootstrap/cache/views"
           mkdir -p "$VIEW_COMPILED_PATH"
           php artisan package:discover --no-interaction
           php artisan config:cache --no-interaction
+          php -r '$config = require "bootstrap/cache/config.php"; exit($config["view"]["compiled"] === getenv("VIEW_COMPILED_PATH") ? 0 : 1);'
           php artisan route:cache --no-interaction
           php artisan view:cache -vvv --no-interaction || {
             status=$?
-            php -d zend.exception_ignore_args=0 artisan view:diagnose --no-interaction || true
+            php artisan view:diagnose --no-interaction || true
             exit "$status"
           }
 

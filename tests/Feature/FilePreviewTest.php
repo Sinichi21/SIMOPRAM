@@ -2,7 +2,10 @@
 
 use App\Http\Middleware\PreviewFileResponse;
 use App\Models\Activity;
+use App\Models\School;
+use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
@@ -122,3 +125,56 @@ test('Excel preview reads the first worksheet without executing formulas', funct
         ->assertSeeInOrder(['<td>Nama peserta</td>', '<td></td>', '<td>Siswa Preview</td>', '<td>=1+2</td>'], false)
         ->assertDontSee('Di luar batas');
 })->with(['Xlsx', 'Xls']);
+
+test('authenticated streamed POST reviews the original full CSV and scopes the stored bytes to the tenant', function () {
+    Storage::fake('local');
+    $school = School::factory()->create();
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']))
+        ->withSession(['active_school_id' => $school->id]);
+    $generated = 0;
+    $binary = "\xEF\xBB\BFNama;Catatan\n".implode("\n", array_map(fn (int $row): string => "Siswa-{$row};Hadir", range(1, 210)));
+    Route::post('/preview-test/export', function () use ($binary, &$generated) {
+        $generated++;
+
+        return response()->streamDownload(fn () => print $binary, 'rekap-lengkap.csv', ['Content-Type' => 'text/csv']);
+    })->middleware(['web', 'auth', 'school']);
+
+    $response = $this->post('/preview-test/export')->assertStatus(303);
+    $this->withCookie(config('session.cookie'), $response->getCookie(config('session.cookie'))->getValue());
+    $review = $this->get($response->headers->get('Location'))->assertOk()->assertSee('Siswa-199')->assertDontSee('Siswa-210');
+    $download = $review->viewData('downloadUrl');
+    $this->get($download)->assertDownload('rekap-lengkap.csv');
+    expect($this->get($download)->baseResponse->getFile()->getContent())->toBe($binary);
+    expect($generated)->toBe(1);
+
+    $this->post(route('school.switch'), ['school_id' => School::factory()->create()->id])->assertRedirect();
+    $this->get($download)->assertNotFound();
+    $this->post(route('school.switch'), ['school_id' => $school->id])->assertRedirect();
+    $this->travel(31)->minutes();
+    $this->get($download)->assertForbidden();
+});
+
+test('review keeps an unsupported workbook downloadable and lets users switch valid worksheets', function () {
+    Storage::fake('local');
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    $book = new Spreadsheet;
+    $book->getActiveSheet()->setTitle('Pertama')->setCellValue('A1', 'Data pertama');
+    $book->createSheet()->setTitle('Kedua')->setCellValue('A1', 'Data kedua');
+    IOFactory::createWriter($book, 'Xlsx')->save(Storage::disk('local')->path('book.xlsx'));
+    $book->disconnectWorksheets();
+    $binary = Storage::disk('local')->get('book.xlsx');
+    Route::get('/preview-test/workbook/{kind}', fn (string $kind) => response($kind === 'invalid' ? 'Tidak terbaca' : $binary, 200, [
+        'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition' => 'attachment; filename="rekap.xlsx"',
+    ]))->middleware(['web', 'auth']);
+
+    $response = $this->get('/preview-test/workbook/valid')->assertStatus(303);
+    $this->withCookie(config('session.cookie'), $response->getCookie(config('session.cookie'))->getValue());
+    $review = $this->get($response->headers->get('Location'))->assertOk()->assertSee('Data pertama')->assertDontSee('Data kedua');
+    $second = $this->get($review->viewData('sheets')->get('Kedua'))->assertOk()->assertSee('Data kedua')->assertDontSee('Data pertama');
+    expect($this->get($second->viewData('downloadUrl'))->baseResponse->getFile()->getContent())->toBe($binary);
+
+    $invalid = $this->get('/preview-test/workbook/invalid')->assertStatus(303);
+    $fallback = $this->get($invalid->headers->get('Location'))->assertOk()->assertSee('Pratinjau isi tidak tersedia.');
+    expect($this->get($fallback->viewData('downloadUrl'))->baseResponse->getFile()->getContent())->toBe('Tidak terbaca');
+});

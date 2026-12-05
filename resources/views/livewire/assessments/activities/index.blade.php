@@ -435,7 +435,7 @@
                                 >
 
                                     @can('activity_assessments.publish')
-                                        <button type="button" wire:click="publishResults({{ $assessment->id }}, {{ $assessment->results_published_at ? 'false' : 'true' }})" wire:confirm="{{ $assessment->results_published_at ? 'Sembunyikan hasil dari halaman publik?' : 'Tampilkan nama peserta dan hasil penilaian pada detail kegiatan publik?' }}" wire:loading.attr="disabled" class="rounded-lg border border-zinc-300 px-3 py-2 text-sm">
+                                        <button type="button" @if (! $assessment->results_published_at) data-autosave-confirm="{{ json_encode([\App\Support\AutosaveChanges::scope('activity', $assessment->id)]) }}" @endif wire:click="publishResults({{ $assessment->id }}, {{ $assessment->results_published_at ? 'false' : 'true' }})" wire:confirm="{{ $assessment->results_published_at ? 'Sembunyikan hasil dari halaman publik?' : 'Tampilkan nama peserta dan hasil penilaian pada detail kegiatan publik?' }}" wire:loading.attr="disabled" class="rounded-lg border border-zinc-300 px-3 py-2 text-sm">
                                             {{ $assessment->results_published_at ? 'Sembunyikan Hasil' : 'Publish Hasil' }}
                                         </button>
                                     @endcan

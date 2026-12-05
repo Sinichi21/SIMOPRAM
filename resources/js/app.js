@@ -9,3 +9,4 @@ import './file-upload.js';
 
 import './rich-text-editor.js';
 import './notification-inbox.js';
+import './autosave.js';

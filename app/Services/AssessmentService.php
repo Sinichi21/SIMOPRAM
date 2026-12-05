@@ -258,6 +258,21 @@ class AssessmentService
     |--------------------------------------------------------------------------
     */
 
+    public function recalculateIfComplete(AssessmentConfig $config, Student $student): ?FinalGrade
+    {
+        if ($config->items->isEmpty()) {
+            return null;
+        }
+
+        try {
+            return $this->calculateFinalGrade($config, $student);
+        } catch (ValidationException) {
+            $this->invalidateFinalGrades($config, [$student->id]);
+
+            return null;
+        }
+    }
+
     public function calculateFinalGrade(
         AssessmentConfig $config,
         Student $student
