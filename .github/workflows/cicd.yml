@@ -29,7 +29,7 @@ jobs:
       SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
       SSH_USER: ${{ secrets.STAGING_SSH_USER }}
       APP_DIR: ${{ secrets.STAGING_APP_DIR }}
-      HEALTH_BASE_URL: ${{ vars.STAGING_HEALTH_BASE_URL }}
+      HEALTH_BASE_URL: ${{ vars.STAGING_HEALTH_BASE_URL || secrets.STAGING_HEALTH_BASE_URL || 'https://simpram.my.id' }}
       FPM_USER: ${{ vars.STAGING_FPM_USER || 'www-data' }}
       FPM_GROUP: ${{ vars.STAGING_FPM_GROUP }}
       ROLLBACK_SAFE_MIGRATIONS: ${{ vars.STAGING_ROLLBACK_SAFE_MIGRATIONS || '0' }}
