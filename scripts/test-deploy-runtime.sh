@@ -81,7 +81,7 @@ package_variant() {
 package_variant blade
 trap 'rm -rf -- "$fixture"; rm -f -- "$fixture".*.tar.gz' EXIT
 deploy acceptance-2 "$fixture.blade.tar.gz"
-[[ "$(stat -c '%a' "$app/current/.")" == 755 ]]
+sudo -u www-data test -x "$app/current"
 
 cat > "$fixture/database/migrations/2099_01_01_000000_add_deployment_probe_table.php" <<'PHP'
 <?php
