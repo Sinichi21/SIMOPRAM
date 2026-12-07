@@ -75,9 +75,13 @@ APPROVAL="$revision" deploy acceptance-1
 deploy acceptance-1
 printf '\n<!-- deployment acceptance Blade change -->\n' >> "$fixture/resources/views/landing/index.blade.php"
 printf '\n/* deployment acceptance frontend change */\n' >> "$(find "$fixture/public/build/assets" -name '*.css' -print -quit)"
-tar -czf "$fixture.blade.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
+package_variant() {
+  tar -czf "$fixture.$1.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='*.log' --exclude='bootstrap/cache/*.php' .
+}
+package_variant blade
 trap 'rm -rf -- "$fixture"; rm -f -- "$fixture".*.tar.gz' EXIT
 deploy acceptance-2 "$fixture.blade.tar.gz"
+[[ "$(stat -c '%a' "$app/current/.")" == 755 ]]
 
 cat > "$fixture/database/migrations/2099_01_01_000000_add_deployment_probe_table.php" <<'PHP'
 <?php
@@ -92,13 +96,20 @@ return new class extends Illuminate\Database\Migrations\Migration
     }
 };
 PHP
-printf '\n// Deployment acceptance backend edit.\n' >> "$fixture/config/deployment.php"
+printf '\n// Deployment acceptance backend edit.\n' >> "$fixture/app/Services/BlogService.php"
 printf '\n<!-- deployment acceptance Livewire change -->\n' >> "$fixture/resources/views/livewire/dashboard/index.blade.php"
-tar -czf "$fixture.migration.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
+package_variant migration
 if deploy migration-unapproved "$fixture.migration.tar.gz"; then exit 1; fi
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-2" ]]
 APPROVAL="$revision" deploy acceptance-3 "$fixture.migration.tar.gz"
 mysql_ci -N simopram_deploy_ci -e "SHOW TABLES LIKE 'deployment_acceptance_probe'" | grep -Fx deployment_acceptance_probe
+
+runtime_directory="$app/shared/storage/app/private/journal-uploads"
+sudo setfacl -m u:www-data:rx "$runtime_directory"
+if deploy denied-cache > "$fixture/permission.log" 2>&1; then exit 1; fi
+sudo setfacl -x u:www-data "$runtime_directory"
+grep -F 'PHP used a fallback temp directory' "$fixture/permission.log"
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 
 mv "$fixture/public/index.php" "$fixture/public/application.php"
 cat > "$fixture/public/index.php" <<'PHP'
@@ -109,8 +120,10 @@ if (($_SERVER['SERVER_PORT'] ?? '') !== '9083') {
 }
 require __DIR__.'/application.php';
 PHP
-tar -czf "$fixture.failure.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
-if deploy rollback-probe "$fixture.failure.tar.gz"; then exit 1; fi
+package_variant failure
+if deploy rollback-probe "$fixture.failure.tar.gz" > "$fixture/http-rollback.log" 2>&1; then exit 1; fi
+grep -F 'Failed during Confirm the public origin serves the new release' "$fixture/http-rollback.log"
+grep -F 'Restored release passed HTTP checks' "$fixture/http-rollback.log"
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 sudo -u simopram-deploy cmp "$app/shared/.env" "$app/shared/integration-preserve"
 sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-upload"
@@ -122,10 +135,24 @@ sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-uploa
   [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 )
 
-mv "$fixture/public/application.php" "$fixture/public/index.php"
-cp "$fixture/scripts/runtime-health.php" "$fixture/original-health.php"
-sed -i '/if (PHP_SAPI === .cli.) {/a\        if (($argv[1] ?? "") === "queue") { exit(1); }' "$fixture/scripts/runtime-health.php"
-tar -czf "$fixture.queue.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' --exclude='original-health.php' .
-if deploy queue-probe "$fixture.queue.tar.gz"; then exit 1; fi
+sed -i "s/!== '9083'/=== '9083'/" "$fixture/public/index.php"
+package_variant candidate
+if deploy candidate-probe "$fixture.candidate.tar.gz" > "$fixture/candidate.log" 2>&1; then exit 1; fi
+grep -F 'Failed during Check candidate through Nginx and PHP-FPM' "$fixture/candidate.log"
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
-echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, lock, HTTP and queue rollback'
+
+mv "$fixture/public/application.php" "$fixture/public/index.php"
+sudo mkdir -p /etc/systemd/system/simopram-queue.service.d
+sudo tee /etc/systemd/system/simopram-queue.service.d/acceptance.conf >/dev/null <<UNIT
+[Service]
+ExecCondition=/usr/bin/test ! -f $app/current/.fail-queue
+UNIT
+sudo systemctl daemon-reload
+touch "$fixture/.fail-queue"
+package_variant queue
+if deploy queue-probe "$fixture.queue.tar.gz" > "$fixture/queue-rollback.log" 2>&1; then exit 1; fi
+grep -F 'Failed during Check queue execution and Reverb WebSocket' "$fixture/queue-rollback.log"
+grep -F 'Restored release passed HTTP checks' "$fixture/queue-rollback.log"
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+systemctl is-active --quiet simopram-queue.service
+echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, FPM permissions, lock, HTTP and queue rollback'

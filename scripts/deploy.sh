@@ -257,6 +257,7 @@ done
 STAGE='Extract and verify release artifact'
 echo "Preparing release $RELEASE_ID"
 tar --no-same-owner --no-same-permissions -xzf "$ARCHIVE" -C "$RELEASE_DIR"
+chmod 0755 "$RELEASE_DIR"
 [[ "$(cat "$RELEASE_DIR/.release-revision")" == "$EXPECTED_SHA" ]] || {
   echo 'Artifact revision differs from the validated revision.' >&2
   exit 1
