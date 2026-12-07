@@ -1,7 +1,10 @@
-name: tests
+name: SIMOPRAM CI
 
 on:
-  workflow_call:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,6 +14,8 @@ jobs:
     name: Test and Build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      release_artifact: simopram-release-${{ github.run_attempt }}
     env:
       APP_ENV: testing
       APP_KEY: base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
@@ -31,7 +36,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.3'
-          extensions: mbstring, bcmath, intl, pdo_mysql, pdo_sqlite, sqlite3, xml, curl, zip, gd
+          extensions: mbstring, bcmath, intl, pdo_mysql, pdo_sqlite, sqlite3, xml, curl, zip, gd, redis
           tools: composer:v2
           coverage: none
 
@@ -66,7 +71,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: test-results
+          name: test-results-${{ github.run_attempt }}
           path: test-results.xml
           if-no-files-found: ignore
           retention-days: 7
@@ -75,7 +80,6 @@ jobs:
         run: bash scripts/test-deploy.sh
 
       - name: Install production dependencies
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-progress --no-scripts
 
       - name: Validate release platform and Laravel caches
@@ -100,14 +104,40 @@ jobs:
           }
 
       - name: Package release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: bash scripts/package-release.sh "$RUNNER_TEMP/simopram-release.tar.gz"
 
       - name: Upload release
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v7
         with:
-          name: simopram-release
-          path: ${{ runner.temp }}/simopram-release.tar.gz
+          name: simopram-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/simopram-release.tar.gz*
           if-no-files-found: error
+          retention-days: 7
+
+  deployment-acceptance:
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.ci.outputs.release_artifact }}
+          path: ${{ runner.temp }}
+      - name: Install isolated runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx acl redis-server php8.3-cli php8.3-fpm php8.3-mysql php8.3-redis php8.3-mbstring php8.3-intl php8.3-gd php8.3-zip php8.3-xml php8.3-curl
+          sudo systemctl start mysql redis-server php8.3-fpm nginx
+      - name: Verify consecutive deployments and rollback
+        run: bash scripts/test-deploy-runtime.sh "$RUNNER_TEMP/simopram-release.tar.gz"
+      - name: Publish qualified release
+        uses: actions/upload-artifact@v7
+        with:
+          name: simopram-qualified-release
+          path: ${{ runner.temp }}/simopram-release.tar.gz*
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+archive="$(realpath "${1:?Pass the CI artifact}")"
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && -n "${RUNNER_TEMP:-}" ]] ||
+  { echo 'This test provisions a disposable GitHub-hosted runner.' >&2; exit 1; }
+app=/var/www/simopram-ci
+origin=http://simopram-ci.test
+revision="$(git rev-parse HEAD)"
+fixture="$(mktemp -d "$RUNNER_TEMP/simopram-runtime-XXXXXX")"
+trap 'rm -rf -- "$fixture"' EXIT
+sudo env APP_DIR="$app" SERVER_NAME=simopram-ci.test bash scripts/provision.sh
+mysql_ci() { MYSQL_PWD=root mysql -u root "$@"; }
+mysql_ci <<'SQL'
+CREATE DATABASE simopram_deploy_ci;
+CREATE USER 'simopram_ci'@'127.0.0.1' IDENTIFIED BY 'isolated-runner';
+GRANT ALL ON simopram_deploy_ci.* TO 'simopram_ci'@'127.0.0.1';
+SQL
+sudo tee "$app/shared/.env" >/dev/null <<ENV
+APP_NAME=SIMPRAM
+APP_ENV=staging
+APP_URL=$origin
+APP_KEY=base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+APP_DEBUG=false
+DB_CONNECTION=mysql
+DB_HOST=127.0.0.1
+DB_DATABASE=simopram_deploy_ci
+DB_USERNAME=simopram_ci
+DB_PASSWORD=isolated-runner
+REDIS_CLIENT=phpredis
+CACHE_STORE=redis
+SESSION_DRIVER=redis
+QUEUE_CONNECTION=redis
+MAIL_MAILER=array
+DEPLOY_SMOKE_USER_ID=1
+BROADCAST_CONNECTION=reverb
+REVERB_APP_ID=ci
+REVERB_APP_KEY=ci-key
+REVERB_APP_SECRET=ci-secret
+REVERB_HOST=simopram-ci.test
+REVERB_SCHEME=http
+REVERB_PORT=80
+REVERB_ALLOWED_ORIGINS=simopram-ci.test
+ENV
+tar -xzf "$archive" -C "$fixture"
+ln -s "$app/shared/.env" "$fixture/.env"
+ln -s "$app/shared/storage" "$fixture/storage"
+sudo -u simopram-deploy cp "$app/shared/.env" "$app/shared/integration-preserve"
+sudo -u simopram-deploy touch "$app/shared/storage/app/private/preserved-upload"
+(
+  cd "$fixture"
+  # The isolated fixture reads the same values as the FPM and worker processes.
+  sudo -u simopram-deploy cat "$app/shared/.env" > "$fixture/fixture.env"
+  rm .env
+  mv fixture.env .env
+  mkdir -p storage-local/framework/views storage-local/logs
+  rm storage
+  ln -s storage-local storage
+  php8.3 artisan migrate --force --no-interaction
+  php8.3 artisan tinker --no-interaction --execute '
+      App\Models\User::create(["name" => "Deployment Probe", "email" => "smoke@simopram-ci.test", "is_active" => true, "password" => Illuminate\Support\Str::random(64)]);
+  '
+)
+
+deploy() {
+  local release=$1 artifact=${2:-$archive} hash
+  hash="$(sha256sum "$artifact" | cut -d ' ' -f1)"
+  sudo install -o simopram-deploy -g www-data -m 0600 "$artifact" "$app/incoming/$release.tar.gz"
+  sudo -Hu simopram-deploy env APP_DIR="$app" ARCHIVE="$app/incoming/$release.tar.gz" RELEASE_ID="$release" \
+    HEALTH_BASE_URL="$origin" EXPECTED_SHA="$revision" EXPECTED_ARCHIVE_HASH="$hash" \
+    MIGRATION_APPROVED_SHA="${APPROVAL:-}" bash -s < scripts/deploy.sh
+}
+
+APPROVAL="$revision" deploy acceptance-1
+deploy acceptance-1
+printf '\n<!-- deployment acceptance Blade change -->\n' >> "$fixture/resources/views/landing/index.blade.php"
+printf '\n/* deployment acceptance frontend change */\n' >> "$(find "$fixture/public/build/assets" -name '*.css' -print -quit)"
+tar -czf "$fixture.blade.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
+trap 'rm -rf -- "$fixture"; rm -f -- "$fixture".*.tar.gz' EXIT
+deploy acceptance-2 "$fixture.blade.tar.gz"
+
+cat > "$fixture/database/migrations/2099_01_01_000000_add_deployment_probe_table.php" <<'PHP'
+<?php
+
+return new class extends Illuminate\Database\Migrations\Migration
+{
+    public function up(): void
+    {
+        Illuminate\Support\Facades\Schema::create('deployment_acceptance_probe', function (Illuminate\Database\Schema\Blueprint $table): void {
+            $table->id();
+        });
+    }
+};
+PHP
+printf '\n// Deployment acceptance backend edit.\n' >> "$fixture/config/deployment.php"
+printf '\n<!-- deployment acceptance Livewire change -->\n' >> "$fixture/resources/views/livewire/dashboard/index.blade.php"
+tar -czf "$fixture.migration.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
+if deploy migration-unapproved "$fixture.migration.tar.gz"; then exit 1; fi
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-2" ]]
+APPROVAL="$revision" deploy acceptance-3 "$fixture.migration.tar.gz"
+mysql_ci -N simopram_deploy_ci -e "SHOW TABLES LIKE 'deployment_acceptance_probe'" | grep -Fx deployment_acceptance_probe
+
+mv "$fixture/public/index.php" "$fixture/public/application.php"
+cat > "$fixture/public/index.php" <<'PHP'
+<?php
+if (($_SERVER['SERVER_PORT'] ?? '') !== '9083') {
+    http_response_code(500);
+    exit;
+}
+require __DIR__.'/application.php';
+PHP
+tar -czf "$fixture.failure.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' .
+if deploy rollback-probe "$fixture.failure.tar.gz"; then exit 1; fi
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+sudo -u simopram-deploy cmp "$app/shared/.env" "$app/shared/integration-preserve"
+sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-upload"
+
+(
+  exec 8<"$app/.deploy.lock"
+  flock -n 8
+  if deploy concurrent-probe; then exit 1; fi
+  [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+)
+
+mv "$fixture/public/application.php" "$fixture/public/index.php"
+cp "$fixture/scripts/runtime-health.php" "$fixture/original-health.php"
+sed -i '/if (PHP_SAPI === .cli.) {/a\        if (($argv[1] ?? "") === "queue") { exit(1); }' "$fixture/scripts/runtime-health.php"
+tar -czf "$fixture.queue.tar.gz" -C "$fixture" --exclude='.env' --exclude='storage*' --exclude='bootstrap/cache/*.php' --exclude='original-health.php' .
+if deploy queue-probe "$fixture.queue.tar.gz"; then exit 1; fi
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, lock, HTTP and queue rollback'

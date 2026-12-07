@@ -175,3 +175,14 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 - After the feature tests pass, ask the user to run the complete suite with `php artisan test --compact`.
 
 </laravel-boost-guidelines>
+
+## Deployment
+
+- Pengembangan fitur tidak boleh mengubah workflow CI/CD tanpa alasan infrastruktur yang jelas.
+- Perbaiki kesalahan aplikasi di kode aplikasi. Jangan menyesuaikan konfigurasi server untuk menyamarkan kesalahan tersebut.
+- Jangan menambahkan workaround deployment khusus satu release atau mengubah dependency tanpa kebutuhan yang terbukti.
+- Sertakan dokumentasi dan regression test pada setiap perubahan infrastruktur.
+- Pertahankan kompatibilitas Linux production dan buktikan perubahan deployment pada runtime yang representatif.
+- Pertahankan standar keamanan serta health check, termasuk verifikasi identitas kandidat, kesehatan layanan, dan rollback.
+- Gunakan migrasi expand-contract. Perubahan destruktif memerlukan prosedur recovery terpisah dan validasi bahwa release lama sudah tidak dibutuhkan.
+- Jangan menyatakan perubahan deployment selesai berdasarkan pengujian Windows lokal saja.
