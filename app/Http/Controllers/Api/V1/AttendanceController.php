@@ -182,6 +182,7 @@ class AttendanceController extends Controller
                 ...$data,
                 'activity_id' => $activity->id,
                 'created_by' => $request->user()->id,
+                'planned_at' => $data['open_at'],
             ]);
             $attendanceService->syncParticipants($session);
 
@@ -204,27 +205,13 @@ class AttendanceController extends Controller
         $activity = $this->authorizedActivity($session->activity_id, $filter, $context);
         $data = $this->validatedSessionData($request, $activity, $session);
 
-        $targetChanged = $session->participant_scope !== $data['participant_scope']
-            || (int) $session->participant_scope_id !== (int) ($data['participant_scope_id'] ?? 0);
-
-        if ($targetChanged && $session->attendances()->exists()) {
-            throw ValidationException::withMessages([
-                'participant_scope' => 'Target peserta tidak dapat diubah karena sesi sudah memiliki data absensi.',
-            ]);
-        }
-
         if ($data['is_active'] && $this->hasOverlappingActiveSession($activity, $data, $session)) {
             throw ValidationException::withMessages([
                 'open_at' => 'Waktu sesi bertabrakan dengan sesi aktif lain pada kegiatan ini.',
             ]);
         }
 
-        DB::transaction(function () use ($session, $data, $targetChanged, $attendanceService): void {
-            $session->update($data);
-            if ($targetChanged || $session->attendances()->exists() === false) {
-                $attendanceService->syncParticipants($session);
-            }
-        });
+        $attendanceService->updateSession($session, $data);
 
         return new AttendanceSessionResource($session->refresh()->loadCount('participants'));
     }
@@ -248,12 +235,7 @@ class AttendanceController extends Controller
             ]);
         }
 
-        DB::transaction(function () use ($session, $nextActive, $attendanceService): void {
-            if ($nextActive && $session->attendances()->exists() === false) {
-                $attendanceService->syncParticipants($session);
-            }
-            $session->update(['is_active' => $nextActive]);
-        });
+        $session = $attendanceService->setSessionAccess($session, $nextActive);
 
         return new AttendanceSessionResource($session->refresh()->loadCount('participants'));
     }

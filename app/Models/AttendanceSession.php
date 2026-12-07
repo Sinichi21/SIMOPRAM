@@ -30,6 +30,9 @@ class AttendanceSession extends Model
         'radius_m',
         'max_accuracy_m',
         'is_active',
+        'execution_status',
+        'planned_at',
+        'actual_at',
     ];
 
     protected function casts(): array
@@ -38,6 +41,8 @@ class AttendanceSession extends Model
             'open_at' => 'datetime',
             'late_after' => 'datetime',
             'close_at' => 'datetime',
+            'planned_at' => 'datetime',
+            'actual_at' => 'datetime',
 
             'allow_manual' => 'boolean',
             'allow_self_checkin' => 'boolean',

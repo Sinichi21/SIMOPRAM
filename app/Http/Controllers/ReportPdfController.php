@@ -4,13 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\AcademicYear;
 use App\Models\Attendance as AttendanceModel;
-use App\Models\AttendanceSession;
 use App\Models\AttendanceSessionParticipant;
 use App\Models\Classroom;
 use App\Models\SchoolDocumentSetting;
 use App\Models\ScoutGroup;
 use App\Models\Semester;
 use App\Models\Student;
+use App\Services\AttendanceCalculation;
 use App\Services\GradeReportService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
@@ -474,44 +474,16 @@ class ReportPdfController extends Controller
         |--------------------------------------------------------------------------
         */
 
-        $sessionIds =
-            AttendanceSession::query()
-                ->active()
-                ->whereHas(
-                    'activity',
-                    function ($query) use (
-                        $academicYear,
-                        $semester
-                    ): void {
-                        $query->where(
-                            'academic_year_id',
-                            $academicYear->id
-                        );
-
-                        if ($semester) {
-                            $query->where(
-                                'semester_id',
-                                $semester->id
-                            );
-                        }
-                    }
-                )
-                ->pluck(
-                    'id'
-                );
-
-        /*
-        |--------------------------------------------------------------------------
-        | Siswa
-        |--------------------------------------------------------------------------
-        */
+        $period = $semester ?? $academicYear;
+        $verified = config('attendance.verified_scoring');
+        $sessionIds = app(AttendanceCalculation::class)->reportSessions(
+            $academicYear->id, $semester?->id, $verified ? $period->start_date?->toDateString() : null,
+            $verified ? $period->end_date?->toDateString() : null, $verified ? 'regular' : 'all',
+        )->pluck('id');
 
         $students =
             Student::query()
-                ->where(
-                    'status',
-                    'active'
-                )
+                ->when(! $verified, fn ($query) => $query->where('status', 'active'))
                 ->whereHas(
                     'enrollments',
                     function ($query) use (
@@ -589,7 +561,7 @@ class ReportPdfController extends Controller
         */
 
         $attendanceCounts =
-            AttendanceModel::query()
+            AttendanceModel::query()->withValidParticipant()
                 ->whereIn(
                     'attendance_session_id',
                     $sessionIds
@@ -693,21 +665,9 @@ class ReportPdfController extends Controller
                                 - $recorded
                             );
 
-                        $presencePercentage =
-                            $participants > 0
-                                ? round(
-                                    (
-                                        (
-                                            $present
-                                            + $late
-                                        )
-                                        /
-                                        $participants
-                                    )
-                                    * 100,
-                                    2
-                                )
-                                : 0;
+                        $presencePercentage = app(AttendanceCalculation::class)->physicalPercentage(
+                            $present + $late, $participants, $recorded,
+                        ) ?? (config('attendance.verified_scoring') ? null : 0);
 
                         return [
                             'student' => $student,

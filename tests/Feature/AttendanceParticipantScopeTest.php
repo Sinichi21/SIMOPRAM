@@ -63,7 +63,7 @@ function attendanceScopeStudent(Activity $activity, Classroom $classroom, ScoutU
     return $student;
 }
 
-test('session participant scopes always respect active scout levels for the activity year', function (string $scope) {
+test('session participant scopes require enrollment and respect active scout levels for the activity year', function (string $scope) {
     ['activity' => $activity, 'classroom' => $classroom, 'unit' => $unit, 'allowed' => $allowed, 'excluded' => $excluded] = attendanceScopeContext();
     $included = attendanceScopeStudent($activity, $classroom, $unit, 'INCLUDED', $allowed);
     attendanceScopeStudent($activity, $classroom, $unit, 'OTHER-LEVEL', $excluded);
@@ -91,8 +91,7 @@ test('session participant scopes always respect active scout levels for the acti
         ->call('saveSession')->assertHasNoErrors();
 
     $session = $activity->attendanceSessions()->sole();
-    $expected = in_array($scope, ['all', 'scout_level'], true) ? [$included->id, $outside->id] : [$included->id];
-    expect($session->participants()->orderBy('student_id')->pluck('student_id')->all())->toBe($expected);
+    expect($session->participants()->orderBy('student_id')->pluck('student_id')->all())->toBe([$included->id]);
 })->with(['all', 'classroom', 'scout_unit', 'scout_level']);
 
 test('session selectors list classrooms units and allowed levels and clear old selections', function () {
@@ -150,9 +149,9 @@ test('all active participants are retained when an activity has no scout level r
         ->toBe([$first->id, $second->id]);
 });
 
-test('unrecorded session participants are refreshed when saving or activating the session', function (string $action) {
+test('saving or activating a session preserves its original participant snapshot', function (string $action) {
     ['activity' => $activity, 'classroom' => $classroom, 'unit' => $unit, 'allowed' => $allowed, 'excluded' => $excluded] = attendanceScopeContext();
-    $included = attendanceScopeStudent($activity, $classroom, $unit, 'INCLUDED', $allowed);
+    attendanceScopeStudent($activity, $classroom, $unit, 'INCLUDED', $allowed);
     $outside = attendanceScopeStudent($activity, $classroom, $unit, 'OUTSIDE', $excluded);
     $session = AttendanceSession::query()->create([
         'activity_id' => $activity->id, 'name' => 'Sesi Lama', 'participant_scope' => 'all',
@@ -168,7 +167,7 @@ test('unrecorded session participants are refreshed when saving or activating th
         expect($session->fresh()->is_active)->toBeTrue();
     }
 
-    expect($session->participants()->pluck('student_id')->all())->toBe([$included->id]);
+    expect($session->participants()->pluck('student_id')->all())->toBe([$outside->id]);
 })->with(['save', 'activate']);
 
 test('changing participant scope after attendance has been recorded preserves the session and attendance', function () {

@@ -5,11 +5,11 @@ namespace App\Livewire\Reports;
 use App\Exports\ReportViewExport;
 use App\Models\AcademicYear;
 use App\Models\Attendance as AttendanceModel;
-use App\Models\AttendanceSession;
 use App\Models\AttendanceSessionParticipant;
 use App\Models\Classroom;
 use App\Models\Semester;
 use App\Models\Student;
+use App\Services\AttendanceCalculation;
 use App\Support\SchoolContext;
 use Illuminate\Support\Str;
 use Livewire\Component;
@@ -91,26 +91,14 @@ class Attendance extends Component
             ];
         }
 
-        $sessionIds =
-            AttendanceSession::query()
-                ->active()
-                ->whereHas(
-                    'activity',
-                    function ($query): void {
-                        $query->where(
-                            'academic_year_id',
-                            $this->academicYearId
-                        );
-
-                        if ($this->semesterId) {
-                            $query->where(
-                                'semester_id',
-                                $this->semesterId
-                            );
-                        }
-                    }
-                )
-                ->pluck('id');
+        $period = $this->semesterId
+            ? Semester::query()->where('academic_year_id', $this->academicYearId)->find($this->semesterId)
+            : AcademicYear::query()->find($this->academicYearId);
+        $verified = config('attendance.verified_scoring');
+        $sessionIds = app(AttendanceCalculation::class)->reportSessions(
+            $this->academicYearId, $this->semesterId, $verified ? $period?->start_date?->toDateString() : null,
+            $verified ? $period?->end_date?->toDateString() : null, $verified ? 'regular' : 'all',
+        )->pluck('id');
 
         $students =
             Student::query()
@@ -126,10 +114,7 @@ class Attendance extends Component
                             );
                     },
                 ])
-                ->where(
-                    'status',
-                    'active'
-                )
+                ->when(! $verified, fn ($query) => $query->where('status', 'active'))
                 ->whereHas(
                     'enrollments',
                     function ($query): void {
@@ -201,7 +186,7 @@ class Attendance extends Component
                 );
 
         $attendanceCounts =
-            AttendanceModel::query()
+            AttendanceModel::query()->withValidParticipant()
                 ->whereIn(
                     'attendance_session_id',
                     $sessionIds
@@ -285,18 +270,9 @@ class Attendance extends Component
                         +
                         $counts['late'];
 
-                    $presencePercentage =
-                        $participants > 0
-                            ? round(
-                                (
-                                    $physicalPresence
-                                    /
-                                    $participants
-                                )
-                                * 100,
-                                2
-                            )
-                            : 0;
+                    $presencePercentage = app(AttendanceCalculation::class)->physicalPercentage(
+                        $physicalPresence, $participants, $recorded,
+                    ) ?? (config('attendance.verified_scoring') ? null : 0);
 
                     return [
                         'student' => $student,
@@ -429,14 +405,7 @@ class Attendance extends Component
                                 'unrecorded'
                             ],
 
-                            number_format(
-                                $row[
-                                    'presence_percentage'
-                                ],
-                                2,
-                                '.',
-                                ''
-                            ).'%',
+                            $row['presence_percentage'] === null ? '' : number_format($row['presence_percentage'], 2, '.', '').'%',
                         ],
                         ';'
                     );

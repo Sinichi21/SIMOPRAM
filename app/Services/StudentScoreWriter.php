@@ -120,7 +120,8 @@ class StudentScoreWriter
         float $score,
         string $source,
         ?int $sourceVersion = null,
-        ?string $notes = null
+        ?string $notes = null,
+        ?string $attendanceFingerprint = null,
     ): array {
         $this->assertSchoolContext();
 
@@ -151,7 +152,8 @@ class StudentScoreWriter
                 $score,
                 $source,
                 $sourceVersion,
-                $notes
+                $notes,
+                $attendanceFingerprint,
             ): array {
                 $studentScore =
                     $this->findCanonicalForUpdate(
@@ -204,6 +206,7 @@ class StudentScoreWriter
                     'source' => $source,
 
                     'source_version' => $sourceVersion,
+                    'attendance_fingerprint' => $attendanceFingerprint,
 
                     'source_synced_at' => now(),
 

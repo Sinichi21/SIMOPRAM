@@ -50,7 +50,7 @@ class DashboardController extends Controller
                 'activities' => (clone $activities)->count(),
                 'upcoming_activities' => (clone $activities)->where('start_at', '>=', now())->count(),
                 'attendance_sessions' => AttendanceSession::query()->whereHas('activity', fn ($query) => $filter->apply($query, $user, $context->id(), $mode, null))->count(),
-                'my_student_attendance' => $student ? Attendance::query()->where('student_id', $student->id)->count() : null,
+                'my_student_attendance' => $student ? Attendance::query()->withValidParticipant()->where('student_id', $student->id)->count() : null,
             ],
             'upcoming_activities' => ActivityResource::collection((clone $activities)->with(['academicYear', 'coaches'])->where('start_at', '>=', now())->orderBy('start_at')->limit(5)->get()),
         ]]);

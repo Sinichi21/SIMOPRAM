@@ -11,7 +11,9 @@ use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
 use App\Models\Student;
 use App\Models\User;
+use App\Support\SchoolContext;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -30,7 +32,8 @@ class AttendanceService
     public function syncParticipants(
         AttendanceSession $session
     ): void {
-        if ($session->attendances()->exists()) {
+        if ($session->attendances()->exists() || $session->actual_at
+            || in_array($session->execution_status, ['verified', 'cancelled'], true)) {
             throw ValidationException::withMessages([
                 'participant_scope' => 'Peserta tidak dapat diubah karena absensi sudah berjalan.',
             ]);
@@ -71,7 +74,11 @@ class AttendanceService
             ]),
         };
 
+        $sessionDate = $session->open_at->toDateString();
         $studentIds = $students
+            ->whereHas('enrollments', fn (Builder $query) => $query->where('academic_year_id', $activity->academic_year_id)
+                ->where(fn ($query) => $query->whereNull('enrolled_at')->orWhereDate('enrolled_at', '<=', $sessionDate))
+                ->where(fn ($query) => $query->whereNull('completed_at')->orWhereDate('completed_at', '>=', $sessionDate)))
             ->when($levelIds !== [], fn (Builder $query) => $query->whereHas(
                 'scoutLevelHistories',
                 fn (Builder $history) => $history
@@ -99,6 +106,135 @@ class AttendanceService
                 }
             }
         );
+    }
+
+    public function updateSession(AttendanceSession $session, array $data): void
+    {
+        DB::transaction(function () use ($session, $data): void {
+            $current = AttendanceSession::query()->lockForUpdate()->findOrFail($session->id);
+            $this->assertScheduleEditable($current);
+            $targetChanged = $current->participant_scope !== $data['participant_scope']
+                || (int) $current->participant_scope_id !== (int) $data['participant_scope_id'];
+            if ($targetChanged && ($current->open_at->isPast() || $current->attendances()->exists())) {
+                throw ValidationException::withMessages(['participant_scope' => 'Target tidak dapat diubah setelah sesi dimulai atau presensi dicatat.']);
+            }
+            $previous = ['open_at' => $current->open_at->toDateTimeString(), 'close_at' => $current->close_at->toDateTimeString()];
+            $current->update(['planned_at' => $current->planned_at ?? $current->open_at] + $data);
+            if ($targetChanged) {
+                $this->syncParticipants($current);
+            }
+            if ($current->wasChanged(['open_at', 'close_at'])) {
+                app(AssessmentAuditService::class)->record('attendance.session_rescheduled', $current,
+                    oldValues: $previous, newValues: ['open_at' => $current->open_at->toDateTimeString(),
+                        'close_at' => $current->close_at->toDateTimeString()], module: 'attendance');
+            }
+        }, 3);
+    }
+
+    public function setSessionAccess(AttendanceSession $session, bool $active): AttendanceSession
+    {
+        return DB::transaction(function () use ($session, $active): AttendanceSession {
+            $current = AttendanceSession::query()->lockForUpdate()->findOrFail($session->id);
+            $this->assertScheduleEditable($current);
+            $current->update(['is_active' => $active]);
+
+            return $current;
+        }, 3);
+    }
+
+    private function assertScheduleEditable(AttendanceSession $session): void
+    {
+        if (in_array($session->execution_status, ['completed', 'verified', 'cancelled'], true)) {
+            throw ValidationException::withMessages(['sessions' => 'Akses dan jadwal sesi yang telah ditinjau harus dikoreksi melalui rekonsiliasi.']);
+        }
+    }
+
+    /** @param list<int> $sessionIds */
+    public function reconcileSessions(int $activityId, array $sessionIds, string $action, ?Carbon $actualAt, string $reason): void
+    {
+        abort_unless(app(SchoolContext::class)->id() && auth()->user()?->can('attendance_sessions.manage'), 403);
+        DB::transaction(function () use ($activityId, $sessionIds, $action, $actualAt, $reason): void {
+            $sessions = AttendanceSession::query()->where('activity_id', $activityId)->whereKey($sessionIds)
+                ->orderBy('id')->lockForUpdate()->with(['activity.academicYear', 'activity.semester'])->get();
+            abort_unless($sessions->count() === count($sessionIds), 404);
+            foreach ($sessions as $session) {
+                $this->assertReconciliationOpen($session);
+                $status = $session->execution_status ?? 'scheduled';
+                $next = match ($action) {
+                    'complete' => $status === 'scheduled' && $actualAt?->lte(now()) ? 'completed' : null,
+                    'correct_date' => $status === 'completed' && $actualAt?->lte(now()) ? 'completed' : null,
+                    'verify' => $status === 'completed' && $session->actual_at?->lte(now())
+                        && $session->participants()->exists() && ! $this->unmarkedParticipants($session)->exists() ? 'verified' : null,
+                    'cancel' => in_array($status, ['scheduled', 'completed'], true) ? 'cancelled' : null,
+                    'reopen' => $status === 'verified' ? 'completed' : null,
+                    default => null,
+                };
+                if (! $next) {
+                    throw ValidationException::withMessages(['reconciliation' => 'Sesi #'.$session->id.' belum memenuhi syarat transisi. Pastikan presensi peserta lengkap sebelum verifikasi.']);
+                }
+                if ($action === 'verify') {
+                    if ($session->activity->status === 'cancelled') {
+                        throw ValidationException::withMessages(['reconciliation' => 'Sesi dari kegiatan yang dibatalkan tidak dapat diverifikasi.']);
+                    }
+                    $actualDate = $session->actual_at->toDateString();
+                    $periods = array_filter([$session->activity->academicYear, $session->activity->semester]);
+                    foreach ($periods as $period) {
+                        if ($actualDate < $period->start_date->toDateString() || $actualDate > $period->end_date->toDateString()) {
+                            throw ValidationException::withMessages(['reconciliation' => 'Tanggal aktual sesi #'.$session->id.' berada di luar periode kegiatan. Tinjau penempatan periode sebelum verifikasi.']);
+                        }
+                    }
+                }
+                $previousDate = $session->actual_at?->toDateTimeString();
+                $session->update([
+                    'execution_status' => $next, 'is_active' => false,
+                    'planned_at' => $session->planned_at ?? $session->open_at,
+                    'actual_at' => in_array($action, ['complete', 'correct_date'], true) ? $actualAt : $session->actual_at,
+                ]);
+                app(AssessmentAuditService::class)->record('attendance.session_reconciled', $session,
+                    oldValues: ['status' => $status, 'actual_at' => $previousDate],
+                    newValues: ['status' => $next, 'actual_at' => $session->actual_at?->toDateTimeString()],
+                    metadata: ['reason' => $reason], module: 'attendance');
+            }
+        }, 3);
+    }
+
+    /** @return Builder<AttendanceSessionParticipant> */
+    private function unmarkedParticipants(AttendanceSession $session): Builder
+    {
+        return $session->participants()->getQuery()->whereNotIn('student_id', $session->attendances()
+            ->where('activity_id', $session->activity_id)
+            ->whereIn('status', ['present', 'late', 'sick', 'excused', 'absent'])->select('student_id'));
+    }
+
+    public function markUnrecordedAbsent(AttendanceSession $session, User $actor): int
+    {
+        abort_unless(app(SchoolContext::class)->id() && $actor->can('attendance.manual'), 403);
+
+        return DB::transaction(function () use ($session, $actor): int {
+            $session = AttendanceSession::query()->lockForUpdate()->findOrFail($session->id);
+            $this->assertReconciliationOpen($session);
+            if ($session->execution_status !== 'completed') {
+                throw ValidationException::withMessages(['reconciliation' => 'Konfirmasi pelaksanaan sebelum menyelesaikan presensi kosong.']);
+            }
+            $marked = 0;
+            $session->participants()->whereNotIn('student_id', $session->attendances()->select('student_id'))
+                ->with('student')->chunkById(100, function ($participants) use ($session, $actor, &$marked): void {
+                    foreach ($participants as $participant) {
+                        if ($participant->student) {
+                            $this->markManual($session, $participant->student, 'absent', $actor, 'Konfirmasi presensi kosong oleh pembina.');
+                            $marked++;
+                        }
+                    }
+                });
+
+            return $marked;
+        }, 3);
+    }
+
+    private function assertReconciliationOpen(AttendanceSession $session): void
+    {
+        $activity = $session->activity;
+        app(SemesterClosureService::class)->assertOpen($activity->academic_year_id, $activity->semester_id);
     }
 
     /** @return Builder<Student> */
@@ -167,6 +303,7 @@ class AttendanceService
                         'scout_unit_id',
                         $unit->id
                     )
+                    ->where(fn ($query) => $query->whereNull('joined_at')->orWhereDate('joined_at', '<=', $session->open_at->toDateString()))
                     ->whereNull('left_at')
             );
     }
@@ -202,7 +339,7 @@ class AttendanceService
         User $user,
         ?string $notes = null,
     ): Attendance {
-        if (! $session->is_active) {
+        if (! $session->is_active && $session->execution_status !== 'completed') {
             throw ValidationException::withMessages([
                 'attendance' => 'Sesi absensi tidak aktif.',
             ]);
@@ -245,6 +382,16 @@ class AttendanceService
                 $user,
                 $notes
             ) {
+                $session = AttendanceSession::query()->lockForUpdate()->findOrFail($session->id);
+                if (in_array($session->execution_status, ['verified', 'cancelled'], true)
+                    || (! $session->is_active && $session->execution_status !== 'completed') || ! $session->allow_manual
+                    || $session->activity->status === 'cancelled') {
+                    throw ValidationException::withMessages(['attendance' => 'Sesi tidak menerima perubahan presensi.']);
+                }
+                if ($session->execution_status === 'completed') {
+                    $this->assertReconciliationOpen($session);
+                }
+                $this->ensureParticipant($session, $student);
                 $attendance =
                     Attendance::query()
                         ->firstOrNew([
@@ -411,7 +558,6 @@ class AttendanceService
 
         return DB::transaction(
             function () use (
-                $existing,
                 $session,
                 $student,
                 $latitude,
@@ -420,10 +566,16 @@ class AttendanceService
                 $distance,
                 $status
             ) {
-                $attendance =
-                    $existing
-                    ??
-                    new Attendance;
+                $session = AttendanceSession::query()->lockForUpdate()->findOrFail($session->id);
+                if (! $session->is_active || in_array($session->execution_status, ['completed', 'verified', 'cancelled'], true)
+                    || $session->activity->status === 'cancelled') {
+                    throw ValidationException::withMessages(['location' => 'Akses presensi sesi telah ditutup.']);
+                }
+                $this->ensureParticipant($session, $student);
+                if ($session->attendances()->where('student_id', $student->id)->exists()) {
+                    throw ValidationException::withMessages(['location' => 'Kehadiran Anda sudah tercatat. Hubungi pembina jika perlu koreksi.']);
+                }
+                $attendance = new Attendance;
 
                 $oldStatus =
                     $attendance->exists

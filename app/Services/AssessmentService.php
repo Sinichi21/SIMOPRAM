@@ -21,19 +21,19 @@ class AssessmentService
     |--------------------------------------------------------------------------
     */
 
-    protected array $attendanceWeights;
-
-    public function __construct()
-    {
-        $this->attendanceWeights = app(
-            AttendanceWeightService::class
-        )->factors();
-    }
-
     public function attendanceScore(
         AssessmentConfig $config,
         Student $student
-    ): float {
+    ): ?float {
+        if (config('attendance.verified_scoring')) {
+            return app(AttendanceCalculation::class)->semester($config, [$student->id])[$student->id]['official'];
+        }
+
+        return $this->legacyAttendanceScore($config, $student);
+    }
+
+    public function legacyAttendanceScore(AssessmentConfig $config, Student $student): float
+    {
         /*
         |--------------------------------------------------------------------------
         | Denominator menggunakan sesi tempat siswa benar-benar menjadi peserta.
@@ -87,6 +87,7 @@ class AssessmentService
         }
 
         $points = 0.0;
+        $weights = app(AttendanceWeightService::class)->factors();
 
         foreach ($participations as $participation) {
 
@@ -107,7 +108,7 @@ class AssessmentService
             }
 
             $points +=
-                $this->attendanceWeights[
+                $weights[
                     $attendance->status
                 ] ?? 0;
         }
@@ -133,42 +134,37 @@ class AssessmentService
             'items.factor'
         );
 
-        foreach ($config->items as $item) {
+        $items = $config->items->filter(fn ($item) => $item->factor->source_type === 'attendance');
+        if ($items->isEmpty()) {
+            return;
+        }
+        app(SemesterClosureService::class)->assertOpen($config->academic_year_id, $config->semester_id);
+        $calculation = config('attendance.verified_scoring')
+            ? app(AttendanceCalculation::class)->semester($config, [$student->id])[$student->id] : null;
+        $score = $calculation ? $calculation['official'] : $this->legacyAttendanceScore($config, $student);
+        foreach ($items as $item) {
 
-            $factor =
-                $item->factor;
+            $this->writeAttendanceScore($config, $student, $item->assessment_factor_id, $score, $calculation);
+        }
+    }
 
-            if (
-                $factor->source_type !==
-                'attendance'
-            ) {
-                continue;
+    private function writeAttendanceScore(AssessmentConfig $config, Student $student, int $factorId, ?float $score, ?array $calculation): bool
+    {
+        $writer = app(StudentScoreWriter::class);
+        if ($score === null) {
+            if ($writer->deleteAutomatic($config->id, $student->id, $factorId, StudentScoreWriter::SOURCE_ATTENDANCE)) {
+                $this->invalidateFinalGrades($config, [$student->id]);
             }
 
-            $score =
-                $this->attendanceScore(
-                    $config,
-                    $student
-                );
-
-            StudentScore::query()
-                ->updateOrCreate(
-                    [
-                        'assessment_config_id' => $config->id,
-
-                        'student_id' => $student->id,
-
-                        'assessment_factor_id' => $factor->id,
-                    ],
-                    [
-                        'score' => $score,
-
-                        'source' => 'attendance',
-
-                        'entered_by' => null,
-                    ]
-                );
+            return false;
         }
+
+        return $writer->writeAutomatic(
+            assessmentConfigId: $config->id, studentId: $student->id, assessmentFactorId: $factorId,
+            score: $score, source: StudentScoreWriter::SOURCE_ATTENDANCE,
+            sourceVersion: $calculation['weight_version'] ?? app(AttendanceWeightService::class)->version(),
+            notes: 'Sinkronisasi otomatis nilai kehadiran', attendanceFingerprint: $calculation['fingerprint'] ?? null,
+        )['written'];
     }
 
     /*
@@ -474,116 +470,30 @@ class AssessmentService
         |--------------------------------------------------------------------------
         */
 
-        $students =
-            Student::query()
-                ->where(
-                    'status',
-                    'active'
-                )
-                ->whereHas(
-                    'enrollments',
-                    fn ($query) => $query->where(
-                        'academic_year_id',
-                        $config
-                            ->academic_year_id
-                    )
-                )
-                ->get();
+        app(SemesterClosureService::class)->assertOpen($config->academic_year_id, $config->semester_id);
+        $updated = 0;
+        $calculator = app(AttendanceCalculation::class);
+        $verifiedScoring = config('attendance.verified_scoring');
 
-        $version =
-            app(
-                AttendanceWeightService::class
-            )->version();
-
-        $updated =
-            0;
-
-        DB::transaction(
-            function () use (
-                $config,
-                $attendanceItems,
-                $students,
-                $version,
-                &$updated
-            ): void {
-
-                foreach (
-                    $students as $student
-                ) {
-
-                    $attendanceScore =
-                        $this->attendanceScore(
-                            $config,
-                            $student
-                        );
-
-                    foreach (
-                        $attendanceItems as $item
-                    ) {
-
-                        // StudentScore::query()
-                        //     ->updateOrCreate(
-                        //         [
-                        //             'assessment_config_id' => $config->id,
-
-                        //             'student_id' => $student->id,
-
-                        //             'assessment_factor_id' => $item
-                        //                 ->assessment_factor_id,
-                        //         ],
-                        //         [
-                        //             'score' => $attendanceScore,
-
-                        //             'source' => 'attendance',
-
-                        //             'source_version' => $version,
-
-                        //             'source_synced_at' => now(),
-
-                        //             'entered_by' => auth()->id(),
-
-                        //             'notes' => 'Nilai otomatis dari rekap kehadiran.',
-                        //         ]
-                        //     );
-
-                        $result =
-                            app(
-                                StudentScoreWriter::class
-                            )->writeAutomatic(
-                                assessmentConfigId: $config->id,
-
-                                studentId: $student->id,
-
-                                assessmentFactorId: $item->assessment_factor_id,
-
-                                score: $attendanceScore,
-
-                                source: StudentScoreWriter::SOURCE_ATTENDANCE,
-
-                                sourceVersion: $version,
-
-                                notes: 'Sinkronisasi otomatis nilai kehadiran'
-                            );
-
-                        if (
-                            $result[
-                                'skipped_manual'
-                            ]
-                        ) {
-                            continue;
-                        }
-
-                        $updated++;
+        Student::query()->where('status', 'active')
+            ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $config->academic_year_id))
+            ->chunkById(100, function ($students) use ($config, $attendanceItems, $calculator, $verifiedScoring, &$updated): void {
+                $calculations = $verifiedScoring ? $calculator->semester($config, $students->modelKeys()) : [];
+                foreach ($students as $student) {
+                    $calculation = $calculations[$student->id] ?? null;
+                    $score = $calculation ? $calculation['official'] : $this->legacyAttendanceScore($config, $student);
+                    foreach ($attendanceItems as $item) {
+                        $updated += (int) $this->writeAttendanceScore($config, $student, $item->assessment_factor_id, $score, $calculation);
                     }
                 }
-            }
-        );
+            });
 
         return $updated;
     }
 
     public function attendanceSyncStatus(
-        AssessmentConfig $config
+        AssessmentConfig $config,
+        bool $includeStudents = false,
     ): array {
         $config->loadMissing([
             'items.factor',
@@ -650,6 +560,38 @@ class AssessmentService
             $studentIds->count()
             *
             $factorIds->count();
+
+        if (config('attendance.verified_scoring')) {
+            $currentCount = 0;
+            $incomplete = 0;
+            $staleStudents = [];
+            foreach ($studentIds->chunk(100) as $ids) {
+                $calculations = app(AttendanceCalculation::class)->semester($config, $ids->values()->all());
+                $stored = $config->scores()->whereIn('student_id', $ids)->whereIn('assessment_factor_id', $factorIds)
+                    ->get()->keyBy(fn (StudentScore $score): string => $score->student_id.':'.$score->assessment_factor_id);
+                foreach ($calculations as $studentId => $result) {
+                    foreach ($factorIds as $factorId) {
+                        $score = $stored->get($studentId.':'.$factorId);
+                        if ($score?->source === StudentScoreWriter::SOURCE_MANUAL
+                            || ($result['official'] !== null && $score?->source === StudentScoreWriter::SOURCE_ATTENDANCE
+                                && $score->source_version === $result['weight_version']
+                                && $score->attendance_fingerprint === $result['fingerprint']
+                                && $score->score === $result['official'])) {
+                            $currentCount++;
+                        } else {
+                            $incomplete += (int) ($result['official'] === null);
+                            $staleStudents[$studentId] = true;
+                        }
+                    }
+                }
+            }
+
+            return [
+                'version' => $version, 'expected_count' => $expectedCount, 'current_count' => $currentCount,
+                'stale_count' => $expectedCount - $currentCount, 'incomplete_count' => $incomplete,
+                'is_stale' => $currentCount !== $expectedCount,
+            ] + ($includeStudents ? ['stale_students' => $staleStudents] : []);
+        }
 
         /*
         |--------------------------------------------------------------------------
@@ -856,6 +798,9 @@ class AssessmentService
         $scoreChangedCount = 0;
 
         $configurationChangedCount = 0;
+        $staleAttendanceStudents = $usesAttendance && config('attendance.verified_scoring')
+            ? ($this->attendanceSyncStatus($config, includeStudents: true)['stale_students'] ?? [])
+            : [];
 
         foreach (
             $studentIds as $studentId
@@ -879,8 +824,7 @@ class AssessmentService
                 continue;
             }
 
-            $studentIsStale =
-                false;
+            $studentIsStale = isset($staleAttendanceStudents[$studentId]);
 
             /*
             |--------------------------------------------------------------------------

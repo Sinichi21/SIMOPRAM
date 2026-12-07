@@ -334,11 +334,21 @@
             </p>
         @enderror
 
+        @can('attendance_sessions.manage')
+            <div class="mb-4 flex flex-wrap items-end gap-2">
+                <flux:input label="Alasan rekonsiliasi" wire:model="reconciliationReason" maxlength="500" />
+                <flux:button type="button" wire:click="reconcile('verify')">Verifikasi Sesi Terpilih</flux:button>
+            </div>
+            <flux:error name="reconciliation" />
+            <flux:error name="semester" />
+            <flux:error name="verificationSessions" />
+        @endcan
         <div class="space-y-3">
 
             @forelse ($sessions as $session)
 
                 <div
+                    wire:key="attendance-session-{{ $session->id }}"
                     class="flex flex-col gap-3
                            rounded-lg border border-zinc-200
                            p-4 md:flex-row
@@ -347,7 +357,18 @@
 
                     <div>
                         <div class="font-semibold">
+                            @can('attendance_sessions.manage')
+                                @if ($session->execution_status === 'completed')
+                                    <input type="checkbox" wire:model="verificationSessions" value="{{ $session->id }}" aria-label="Verifikasi {{ $session->name }}">
+                                @endif
+                            @endcan
                             {{ $session->name }}
+                            <span class="ml-1 text-xs font-normal">{{ match ($session->execution_status) {
+                                'completed' => 'Terlaksana',
+                                'verified' => 'Terverifikasi',
+                                'cancelled' => 'Dibatalkan',
+                                default => 'Pelaksanaan belum dikonfirmasi',
+                            } }}</span>
 
                             <span
                                 class="ml-2 inline-flex rounded-full px-2 py-0.5 text-xs font-medium
@@ -384,12 +405,13 @@
                         </button>
 
                         @can('attendance_sessions.manage')
+                            @if (! in_array($session->execution_status, ['completed', 'verified', 'cancelled'], true))
 
                             <button data-action-tone="status"
                                 type="button"
                                 wire:click="toggleSession({{ $session->id }})"
                                 wire:confirm="{{ $session->is_active
-                                    ? 'Nonaktifkan sesi ini? Data tetap tersimpan tetapi tidak akan dihitung.'
+                                    ? 'Tutup akses presensi sesi ini?'
                                     : 'Aktifkan kembali sesi ini?' }}"
                                 class="rounded-lg border px-3 py-2 text-sm
                                     {{ $session->is_active
@@ -408,6 +430,7 @@
                                 Edit
                             </button>
 
+                            @endif
                         @endcan
 
                     </div>
@@ -429,6 +452,27 @@
 
     {{-- ABSENSI MANUAL --}}
     @if ($selectedSession)
+        <div class="flex flex-wrap items-end gap-2">
+            @can('attendance_sessions.manage')
+                @if (! in_array($selectedSession->execution_status, ['completed', 'verified', 'cancelled'], true))
+                    <flux:input type="datetime-local" label="Tanggal dan waktu aktual" wire:model="actualAt" />
+                    <flux:button wire:click="reconcile('complete')">Konfirmasi Terlaksana</flux:button>
+                @elseif ($selectedSession->execution_status === 'completed')
+                    <flux:input type="datetime-local" label="Tanggal dan waktu aktual" wire:model="actualAt" />
+                    <flux:button wire:click="reconcile('correct_date')">Koreksi Waktu Aktual</flux:button>
+                @endif
+                @if (! in_array($selectedSession->execution_status, ['verified', 'cancelled'], true))
+                    <flux:button wire:click="reconcile('cancel')" wire:confirm="Batalkan pelaksanaan sesi terpilih?">Batalkan Sesi</flux:button>
+                @elseif ($selectedSession->execution_status === 'verified')
+                    <flux:button wire:click="reconcile('reopen')">Buka untuk Koreksi</flux:button>
+                @endif
+            @endcan
+            @can('attendance.manual')
+                @if ($selectedSession->execution_status === 'completed' && $selectedSession->allow_manual)
+                    <flux:button wire:click="reconcileMissing" wire:confirm="Sudah meninjau semua peserta? Seluruh presensi kosong pada sesi ini akan ditandai alpa.">Konfirmasi Presensi Kosong sebagai Alpa</flux:button>
+                @endif
+            @endcan
+        </div>
         <div class="flex flex-wrap gap-3">
             <flux:button :href="route('attendances.print', [$activity->id, $selectedSession->id, 'blank' => 1, 'review' => 1])" target="_blank" rel="noopener noreferrer">Cetak form absensi sesi</flux:button>
             <flux:button :href="route('attendances.print', [$activity->id, $selectedSession->id, 'blank' => 0, 'review' => 1])" target="_blank" rel="noopener noreferrer">Cetak rekap absensi sesi</flux:button>
