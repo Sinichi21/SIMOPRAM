@@ -10,7 +10,9 @@ RELEASE_ID="${RELEASE_ID:-$(date -u +%Y%m%d%H%M%S)}"
 FPM_USER="${FPM_USER:-www-data}"
 PHP_BIN="${PHP_BIN:-/usr/bin/php8.3}"
 HEALTH_BASE_URL="${HEALTH_BASE_URL:-}"
-ROLLBACK_SAFE_MIGRATIONS="${ROLLBACK_SAFE_MIGRATIONS:-0}"
+MIGRATION_APPROVED_SHA="${MIGRATION_APPROVED_SHA:-}"
+EXPECTED_SHA="${EXPECTED_SHA:?EXPECTED_SHA is required}"
+[[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
 
 if [[ "$(id -u)" == 0 || "$(id -u "$FPM_USER")" == 0 ]]; then
   echo 'Deployment and PHP-FPM must both use non-root accounts.' >&2
@@ -21,20 +23,25 @@ if [[ "${PREFLIGHT_ONLY:-0}" != 1 && ! "$HEALTH_BASE_URL" =~ ^https?://[a-zA-Z0-
   echo 'Set HEALTH_BASE_URL to the canonical Nginx origin, with no path.' >&2
   exit 1
 fi
-[[ "$ROLLBACK_SAFE_MIGRATIONS" == 0 || "$ROLLBACK_SAFE_MIGRATIONS" == 1 ]] || exit 1
 
 [[ "$APP_DIR" == /* && "$APP_DIR" != "/" ]] || {
   echo "APP_DIR must be an absolute application directory."
   exit 1
 }
 
-[[ "$RELEASE_ID" =~ ^[a-zA-Z0-9_-]+$ ]] || {
+[[ "$RELEASE_ID" =~ ^[a-zA-Z0-9_-]+$ && "$RELEASE_ID" != current ]] || {
   echo "Invalid RELEASE_ID."
   exit 1
 }
 
 [[ -f "$ARCHIVE" ]] || {
   echo "Release archive is missing."
+  exit 1
+}
+ARCHIVE="$(realpath "$ARCHIVE")"
+ARCHIVE_HASH="$(sha256sum "$ARCHIVE" | cut -d ' ' -f1)"
+[[ "$ARCHIVE_HASH" == "${EXPECTED_ARCHIVE_HASH:?EXPECTED_ARCHIVE_HASH is required}" ]] || {
+  echo 'Release archive failed SHA-256 verification.' >&2
   exit 1
 }
 
@@ -57,9 +64,8 @@ NEXT_LINK="$APP_DIR/.current-$RELEASE_ID"
 exec 9>"$APP_DIR/.deploy.lock"
 flock -n 9 || { echo 'Another deployment holds the application lock.' >&2; exit 1; }
 PREVIOUS_RELEASE=""
-RELEASE_MARKER=""
-MAINTENANCE=0
 ACTIVATED=0
+CREATED=0
 STAGE="Prepare release"
 
 run_stage() {
@@ -80,14 +86,26 @@ http_health() {
   done
 }
 
-verify_http_release() {
-  local served_release
-  served_release="$(curl --fail --silent --show-error --max-time 15 --noproxy '*' \
-    --connect-to '::127.0.0.1:' "${HEALTH_BASE_URL%/}/$(basename "$RELEASE_MARKER")")" || return 1
-  if [[ "$served_release" != "$RELEASE_ID" ]]; then
-    echo 'Nginx did not serve the newly activated release.' >&2
-    return 1
-  fi
+full_health() {
+  bash "$1/scripts/http-health.sh" "$1" "$HEALTH_BASE_URL" "$2"
+}
+
+restart_services() {
+  sudo -n /usr/bin/systemctl restart simopram-queue.service simopram-reverb.service
+}
+
+verify_services() {
+  (
+    cd "$1" || exit 1
+    for attempt in {1..5}; do
+      if "$PHP_BIN" scripts/runtime-health.php reverb; then
+        "$PHP_BIN" scripts/runtime-health.php queue
+        exit $?
+      fi
+      sleep 1
+    done
+    exit 1
+  )
 }
 
 as_fpm() {
@@ -110,8 +128,19 @@ if [[ -L "$CURRENT_LINK" ]]; then
     exit 1
   }
   if [[ "${PREFLIGHT_ONLY:-0}" != 1 ]]; then
-    run_stage 'Verify current release is healthy enough to be the rollback target' http_health
+    if [[ -f "$PREVIOUS_RELEASE/scripts/http-health.sh" ]]; then
+      run_stage 'Verify current release HTTP health' full_health "$PREVIOUS_RELEASE" active
+      run_stage 'Verify current release services' verify_services "$PREVIOUS_RELEASE"
+    else
+      run_stage 'Verify existing release during initial migration to the deployment contract' http_health
+    fi
   fi
+fi
+
+if [[ "$PREVIOUS_RELEASE" == "$RELEASE_DIR" ]] && [[ "$(cat "$RELEASE_DIR/.archive-sha256")" == "$ARCHIVE_HASH" ]]; then
+  rm -f -- "$ARCHIVE"
+  echo "[$RELEASE_ID] Identical artifact already active and healthy."
+  exit 0
 fi
 
 [[ ! -e "$RELEASE_DIR" && ! -L "$RELEASE_DIR" ]] || {
@@ -134,6 +163,7 @@ rollback() {
         echo "[$RELEASE_ID] Application rollback failed to restore $PREVIOUS_RELEASE." >&2
       fi
     else
+      sudo -n /usr/bin/systemctl stop simopram-queue.service simopram-reverb.service || true
       rm -f "$CURRENT_LINK"
       echo "[$RELEASE_ID] Application rollback removed the first release link."
     fi
@@ -141,16 +171,14 @@ rollback() {
     echo "[$RELEASE_ID] Release was never activated; current application link is intact."
   fi
 
-  if [[ "$MAINTENANCE" == 1 ]]; then
-    if (cd "${PREVIOUS_RELEASE:-$RELEASE_DIR}" && "$PHP_BIN" artisan up --no-interaction); then
-      echo "[$RELEASE_ID] Maintenance mode cleared."
-    else
-      echo "[$RELEASE_ID] Failed to clear maintenance mode during rollback." >&2
-    fi
-  fi
-
   if [[ "$ACTIVATED" == 1 && -n "$PREVIOUS_RELEASE" && "$(readlink -f "$CURRENT_LINK")" == "$PREVIOUS_RELEASE" ]]; then
-    if http_health; then
+    if restart_services && {
+      if [[ -f "$PREVIOUS_RELEASE/scripts/http-health.sh" ]]; then
+        full_health "$PREVIOUS_RELEASE" active && verify_services "$PREVIOUS_RELEASE"
+      else
+        http_health
+      fi
+    }; then
       echo "[$RELEASE_ID] Restored release passed HTTP checks."
     else
       echo "[$RELEASE_ID] Restored release failed HTTP checks; inspect the database and server logs." >&2
@@ -158,8 +186,9 @@ rollback() {
   fi
 
   rm -f "$NEXT_LINK"
-  if [[ -n "$RELEASE_MARKER" ]]; then
-    rm -f -- "$RELEASE_MARKER"
+  rm -f -- "$ARCHIVE"
+  if [[ "$CREATED" == 1 && "$(readlink -f "$CURRENT_LINK" || true)" != "$RELEASE_DIR" ]]; then
+    rm -rf -- "$RELEASE_DIR" || echo 'Failed release retained for inspection.' >&2
   fi
   exit "$status"
 }
@@ -176,7 +205,19 @@ trap 'status=$?; if [[ $status -ne 0 ]]; then rollback "$status"; fi' EXIT
 # - Livewire temporary uploads use storage/app/private/livewire-tmp.
 # - New journal attachments use private/journal-uploads; older files use public/journals.
 # -----------------------------------------------------------------------------
-mkdir -p "$RELEASES_DIR" "$RELEASE_DIR"
+STAGE='Check release disk and inode capacity'
+mkdir -p "$RELEASES_DIR"
+archive_size="$(stat --format=%s "$ARCHIVE")"
+free_space="$(df -PB1 "$RELEASES_DIR" | awk 'NR == 2 {print $4}')"
+free_inodes="$(df -Pi "$RELEASES_DIR" | awk 'NR == 2 {print $4}')"
+[[ "$free_space" =~ ^[0-9]+$ && "$free_inodes" =~ ^[0-9]+$ ]] &&
+  (( free_space > archive_size * 6 + 268435456 && free_inodes > 30000 )) || {
+  echo 'Insufficient space or inodes for the release.' >&2
+  exit 1
+}
+mkdir "$RELEASE_DIR"
+CREATED=1
+STAGE='Check shared storage access'
 
 (umask 0002; mkdir -p \
   "$SHARED_DIR/storage/app/private/journal-uploads" \
@@ -184,7 +225,6 @@ mkdir -p "$RELEASES_DIR" "$RELEASE_DIR"
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
-  "$SHARED_DIR/storage/framework/views" \
   "$SHARED_DIR/storage/logs")
 
 # Fail before maintenance/migrations if the deployment user cannot write to
@@ -199,7 +239,6 @@ shared_runtime_directories=(
   "$SHARED_DIR/storage/framework" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
-  "$SHARED_DIR/storage/framework/views" \
   "$SHARED_DIR/storage/logs"
 )
 for runtime_directory in "${shared_runtime_directories[@]}"; do
@@ -215,8 +254,16 @@ done
 # -----------------------------------------------------------------------------
 # Extract and validate the immutable release artifact.
 # -----------------------------------------------------------------------------
+STAGE='Extract and verify release artifact'
 echo "Preparing release $RELEASE_ID"
 tar --no-same-owner --no-same-permissions -xzf "$ARCHIVE" -C "$RELEASE_DIR"
+chmod 0755 "$RELEASE_DIR"
+[[ "$(cat "$RELEASE_DIR/.release-revision")" == "$EXPECTED_SHA" ]] || {
+  echo 'Artifact revision differs from the validated revision.' >&2
+  exit 1
+}
+printf '%s\n' "$ARCHIVE_HASH" > "$RELEASE_DIR/.archive-sha256"
+printf '%s\n' "$RELEASE_ID" > "$RELEASE_DIR/public/deploy-release.txt"
 
 [[ -f "$RELEASE_DIR/artisan" ]] || {
   echo "Invalid release: artisan is missing."
@@ -256,6 +303,7 @@ VIEW_COMPILED_PATH="$cache_directory/views"
 mkdir -p "$VIEW_COMPILED_PATH/livewire"
 chgrp "$FPM_GROUP" "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
 chmod 2770 "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
+setfacl -m "d:g:$FPM_GROUP:rwx,d:u:$(id -un):rwx" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
 export VIEW_COMPILED_PATH
 
 cd "$RELEASE_DIR"
@@ -301,7 +349,7 @@ verify_cache_paths() {
   ' -- "$cache_directory"
 }
 
-run_stage "Check PHP platform requirements" composer check-platform-reqs --no-dev
+run_stage "Check PHP platform requirements" "$PHP_BIN" "$(command -v composer)" check-platform-reqs --no-dev
 run_stage 'Verify release-local Laravel cache paths' verify_cache_paths
 run_stage 'Check runtime write access as PHP-FPM user' probe_runtime \
   "${shared_runtime_directories[@]}" "$cache_directory" "$VIEW_COMPILED_PATH" "$VIEW_COMPILED_PATH/livewire"
@@ -317,7 +365,9 @@ run_stage "Compile Blade views" "$PHP_BIN" artisan view:cache -vvv --no-interact
   exit "$status"
 }
 mkdir -p "$VIEW_COMPILED_PATH/livewire"
+chgrp "$FPM_GROUP" "$VIEW_COMPILED_PATH/livewire"
 chmod 2770 "$VIEW_COMPILED_PATH/livewire"
+setfacl -m "d:g:$FPM_GROUP:rwx,d:u:$(id -un):rwx" "$VIEW_COMPILED_PATH/livewire"
 run_stage 'Verify cached configuration and compiled views as PHP-FPM user' as_fpm "$PHP_BIN" -r '
   require "vendor/autoload.php";
   $config = require $argv[1] . "/config.php";
@@ -343,34 +393,35 @@ run_stage "Link persistent uploads" "$PHP_BIN" artisan storage:link --no-interac
 
 if [[ "${PREFLIGHT_ONLY:-0}" == 1 ]]; then
   echo "[$RELEASE_ID] Preflight completed in $RELEASE_DIR."
+  cd "$APP_DIR"
+  rm -rf -- "$RELEASE_DIR"
   exit 0
 fi
 
 # -----------------------------------------------------------------------------
-# Maintenance window + database preparation.
+# Database preparation. Every approved migration must support the live release.
 # -----------------------------------------------------------------------------
 if [[ -n "$PREVIOUS_RELEASE" ]]; then
   migration_status=0
   run_stage 'Check pending migrations before maintenance' "$PHP_BIN" artisan migrate:status --pending=42 --no-interaction || migration_status=$?
-  if [[ "$migration_status" == 42 && "$ROLLBACK_SAFE_MIGRATIONS" != 1 ]]; then
-    echo 'Pending migrations. Enable ROLLBACK_SAFE_MIGRATIONS only after confirming the current release supports the resulting schema.' >&2
+  if [[ "$migration_status" == 42 && "$MIGRATION_APPROVED_SHA" != "$EXPECTED_SHA" ]]; then
+    echo 'Pending migrations require expand-contract approval for this exact commit.' >&2
     exit 1
   elif [[ "$migration_status" != 0 && "$migration_status" != 42 ]]; then
     exit "$migration_status"
   fi
+elif [[ "$MIGRATION_APPROVED_SHA" != "$EXPECTED_SHA" ]]; then
+  echo 'Initial deployment requires migration approval for this exact commit.' >&2
+  exit 1
 fi
-
-MAINTENANCE=1
-run_stage "Enter maintenance mode" "$PHP_BIN" artisan down --retry=60 --no-interaction
 run_stage "Run database migrations" "$PHP_BIN" artisan migrate --force --no-interaction
+run_stage 'Check candidate through Nginx and PHP-FPM' full_health "$RELEASE_DIR" candidate
 
 # -----------------------------------------------------------------------------
 # Atomic release activation.
 # -----------------------------------------------------------------------------
 STAGE="Activate release"
 echo "[$RELEASE_ID] $STAGE"
-RELEASE_MARKER="$RELEASE_DIR/public/deploy-health-$RELEASE_ID-$RANDOM.txt"
-printf '%s\n' "$RELEASE_ID" > "$RELEASE_MARKER"
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
 ACTIVATED=1
 mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
@@ -386,12 +437,9 @@ if [[ "$CURRENT_STORAGE" != "$SHARED_STORAGE" ]]; then
   exit 1
 fi
 
-run_stage "Leave maintenance mode" "$PHP_BIN" artisan up --no-interaction
-MAINTENANCE=0
-run_stage 'Confirm Nginx serves the new release' verify_http_release
-run_stage 'Check Nginx and PHP-FPM after activation' http_health
-run_stage "Restart queue workers" "$PHP_BIN" artisan queue:restart --no-interaction
-rm -f -- "$RELEASE_MARKER"
+run_stage 'Confirm the public origin serves the new release' full_health "$RELEASE_DIR" active
+run_stage 'Restart queue and Reverb services' restart_services
+run_stage 'Check queue execution and Reverb WebSocket' verify_services "$RELEASE_DIR"
 
 trap - ERR INT TERM EXIT
 rm -f "$ARCHIVE"
@@ -416,7 +464,7 @@ for old_release in "${old_releases[@]}"; do
     && "$old_release" != "$RELEASE_DIR" \
     && "$old_release" != "$PREVIOUS_RELEASE" ]] || continue
 
-  rm -rf -- "$old_release"
+  rm -rf -- "$old_release" || echo "Could not prune $old_release" >&2
 done
 
-echo "Deployment completed: $RELEASE_DIR"
+echo "Deployment completed: release=$RELEASE_ID commit=$EXPECTED_SHA previous=${PREVIOUS_RELEASE:-none}"

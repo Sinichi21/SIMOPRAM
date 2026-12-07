@@ -2,13 +2,21 @@ name: Emergency Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful SIMOPRAM CI run ID on main
+        required: true
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   deploy:
     name: Validate and deploy selected main revision
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/cicd.yml
+    with:
+      ci_run_id: ${{ inputs.ci_run_id }}
     secrets: inherit

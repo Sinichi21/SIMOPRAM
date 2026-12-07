@@ -5,8 +5,8 @@ $releaseCompiledViews = base_path('bootstrap/cache/views');
 return [
     'paths' => [resource_path('views')],
 
-    // The deploy script creates this directory only inside an extracted release.
-    'compiled' => is_dir($releaseCompiledViews)
+    // A release keeps its own compiler path even if its directory goes missing.
+    'compiled' => is_file(base_path('.release-revision'))
         ? $releaseCompiledViews
         : env('VIEW_COMPILED_PATH', storage_path('framework/views')),
 ];
