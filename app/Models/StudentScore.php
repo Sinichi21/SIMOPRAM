@@ -18,6 +18,7 @@ class StudentScore extends Model
         'source',
         'source_version',
         'source_synced_at',
+        'attendance_fingerprint',
         'entered_by',
         'notes',
     ];

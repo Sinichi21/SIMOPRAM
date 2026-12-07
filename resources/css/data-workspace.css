@@ -1,0 +1,96 @@
+.data-workspace-viewport {
+    --workspace-surface: var(--color-white);
+    --workspace-header: var(--color-zinc-100);
+    --workspace-border: var(--color-zinc-200);
+    --workspace-selection: var(--color-sky-100);
+    --workspace-focus: var(--color-sky-600);
+}
+
+.dark .data-workspace-viewport {
+    --workspace-surface: var(--color-zinc-900);
+    --workspace-header: var(--color-zinc-800);
+    --workspace-border: var(--color-zinc-700);
+    --workspace-selection: var(--color-sky-950);
+    --workspace-focus: var(--color-sky-400);
+}
+
+.data-workspace-header,
+.data-workspace-row {
+    height: 44px;
+    width: 100%;
+}
+
+.data-workspace-header {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    font-weight: 600;
+}
+
+.data-workspace-row {
+    position: absolute;
+}
+
+.data-workspace-cell {
+    position: absolute;
+    top: 0;
+    height: 100%;
+    align-content: center;
+    overflow: hidden;
+    padding-inline: 0.625rem;
+    border-inline-end: 1px solid var(--workspace-border);
+    border-bottom: 1px solid var(--workspace-border);
+    background: var(--workspace-surface);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.data-workspace-header .data-workspace-cell {
+    background: var(--workspace-header);
+}
+
+.data-workspace-cell-centered {
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.data-workspace-column-subtitle {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 0.6875rem;
+    font-weight: 400;
+    line-height: 1rem;
+}
+
+.data-workspace-cell.data-workspace-pinned {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+}
+
+.data-workspace-cell[aria-readonly="false"] {
+    cursor: cell;
+}
+
+.data-workspace-cell[aria-selected="true"] {
+    background: var(--workspace-selection);
+}
+
+.data-workspace-cell[data-active-cell] {
+    box-shadow: inset 0 0 0 2px var(--workspace-focus);
+}
+
+.data-workspace-cell input {
+    display: block;
+    width: 100%;
+    padding: 0.25rem;
+    border: 1px solid var(--workspace-focus);
+    border-radius: 0.25rem;
+    background: var(--workspace-surface);
+    font-size: 1rem;
+}
+
+.data-workspace-cell input[aria-invalid="true"] {
+    border-color: var(--color-red-500);
+}

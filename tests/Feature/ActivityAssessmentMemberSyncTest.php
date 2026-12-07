@@ -20,6 +20,7 @@ use App\Services\AssessmentService;
 use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
@@ -112,6 +113,146 @@ test('semester autosave recalculates weighted grades and preserves a newer edit'
 
     $component->call('autosave', $scope, $student->id, [$factor->id => ['base' => 80, 'value' => 55]])->assertHasNoErrors();
     $this->assertDatabaseHas('final_grades', ['student_id' => $student->id, 'final_score' => 55]);
+});
+
+test('semester workspace bounds its roster and keeps grades out of Livewire state', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['config' => $config] = memberSyncAssessment();
+    $classroom = Classroom::query()->create(['name' => 'Kelas 1', 'grade' => 1, 'is_active' => true]);
+    $factorId = $config->items()->value('assessment_factor_id');
+    foreach (range(1, 52) as $number) {
+        $student = Student::query()->create([
+            'nis' => sprintf('N%02d', $number), 'name' => sprintf('Siswa %02d', $number), 'status' => 'active',
+        ]);
+        $student->enrollments()->create(['academic_year_id' => $config->academic_year_id, 'classroom_id' => $classroom->id, 'status' => 'active']);
+        $config->scores()->create(['student_id' => $student->id, 'assessment_factor_id' => $factorId, 'score' => 80, 'source' => 'manual']);
+    }
+
+    $measure = (bool) getenv('SIMPRAM_WORKSPACE_METRICS');
+    if ($measure) {
+        DB::enableQueryLog();
+    }
+    $classic = Livewire::test(Scores::class);
+    $classicQueries = DB::getQueryLog();
+    DB::flushQueryLog();
+    $workspace = Livewire::withQueryParams(['workspace' => 1])->test(Scores::class);
+    $workspaceQueries = DB::getQueryLog();
+    DB::flushQueryLog();
+    expect(strlen($workspace->html()))->toBeLessThan(strlen($classic->html()));
+    $workspace->assertSee('Tabel Klasik')->assertDontSee('Siswa 01');
+    $snapshotHtml = $workspace->html();
+    $workspace->call('workspaceRows', 0, '', 'name', null, null)
+        ->assertReturned(fn (array $data) => $data['total'] === 52 && count($data['rows']) === 50);
+    if ($measure) {
+        $blockQueries = DB::getQueryLog();
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+        $snapshotSize = function (string $html): int {
+            preg_match('/wire:snapshot="([^"]+)"/', $html, $matches);
+
+            return strlen(html_entity_decode($matches[1] ?? ''));
+        };
+        fwrite(STDERR, json_encode([
+            'students' => 52,
+            'classic_html_bytes' => strlen($classic->html()),
+            'workspace_html_bytes' => strlen($snapshotHtml),
+            'classic_snapshot_bytes' => $snapshotSize($classic->html()),
+            'workspace_snapshot_bytes' => $snapshotSize($snapshotHtml),
+            'classic_queries' => count($classicQueries),
+            'workspace_queries' => count($workspaceQueries),
+            'block_queries' => count($blockQueries),
+            'classic_sql_ms' => array_sum(array_column($classicQueries, 'time')),
+            'workspace_sql_ms' => array_sum(array_column($workspaceQueries, 'time')),
+            'block_sql_ms' => array_sum(array_column($blockQueries, 'time')),
+        ], JSON_THROW_ON_ERROR).PHP_EOL);
+    }
+
+    $workspace
+        ->call('workspaceRows', 50, '', 'nis', null, null)
+        ->assertReturned(fn (array $data) => array_column(array_column($data['rows'], 'values'), 'nis') === ['N51', 'N52'])
+        ->call('workspaceRows', 0, 'N51', 'nis', $classroom->id, null)
+        ->assertReturned(fn (array $data) => $data['total'] === 1 && $data['rows'][0]['values']['classroom'] === 'Kelas 1')
+        ->assertSet('scores', []);
+});
+
+test('semester workspace reads the official snapshot and refuses writes after locking', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['unit' => $unit, 'config' => $config] = memberSyncAssessment();
+    $student = memberSyncStudent($unit, 'LIVE');
+    $closure = SemesterClosure::query()->create([
+        'academic_year_id' => $config->academic_year_id, 'semester_id' => $config->semester_id,
+        'assessment_config_id' => $config->id, 'version' => 1, 'status' => 'locked',
+        'config_signature' => str_repeat('a', 64), 'snapshot_count' => 1, 'snapshot_checksum' => str_repeat('b', 64),
+        'locked_by' => auth()->id(), 'locked_at' => now(),
+    ]);
+    $factorId = $config->items()->value('assessment_factor_id');
+    $closure->snapshots()->create([
+        'student_id' => $student->id, 'student_name' => 'Nama saat dikunci', 'student_nis' => 'LOCKED',
+        'final_score' => 88, 'letter_grade' => 'B', 'config_signature' => str_repeat('a', 64),
+        'factor_scores' => [['assessment_factor_id' => $factorId, 'name' => 'Faktor Arsip', 'score' => 88, 'weight' => 100]],
+        'record_hash' => str_repeat('c', 64), 'created_at' => now(),
+    ]);
+
+    Livewire::withQueryParams(['workspace' => 1])->test(Scores::class)
+        ->assertSee('Snapshot resmi v1')->assertSee('Faktor Arsip')
+        ->call('workspaceRows', 0, 'LOCKED', 'nis', null, null)
+        ->assertReturned(fn (array $data) => $data['total'] === 1
+            && $data['rows'][0]['values']['name'] === 'Nama saat dikunci'
+            && $data['rows'][0]['editable'] === [])
+        ->call('workspaceSave', AutosaveChanges::scope('semester', $config->id), [
+            ['id' => $student->id, 'changes' => [$factorId => ['base' => null, 'value' => 60]]],
+        ])->assertReturned(fn (array $rows) => str_contains($rows[$student->id]['error'], 'Semester telah dikunci'));
+    $this->assertDatabaseCount('student_scores', 0);
+});
+
+test('semester workspace refuses reads of another school configuration', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['config' => $config] = memberSyncAssessment();
+    $school = School::factory()->create();
+    app(SchoolContext::class)->set($school);
+    session(['active_school_id' => $school->id]);
+
+    Livewire::withQueryParams(['workspace' => 1])->test(Scores::class)
+        ->set('configId', $config->id)
+        ->call('workspaceRows', 0, '', 'name', null, null)->assertNotFound();
+
+    $this->actingAs(User::factory()->create(['system_role' => 'student']));
+    Livewire::withQueryParams(['workspace' => 1])->test(Scores::class)->assertForbidden();
+});
+
+test('semester workspace saves allowed deltas and reports row conflicts and rejected values', function () {
+    $this->actingAs(User::factory()->create(['system_role' => 'super_admin']));
+    ['unit' => $unit, 'config' => $config] = memberSyncAssessment();
+    $factor = AssessmentFactor::factory()->create(['school_id' => $config->school_id]);
+    $config->items()->delete();
+    $config->items()->create(['assessment_factor_id' => $factor->id, 'weight' => 100, 'sort_order' => 1]);
+    $classroom = Classroom::query()->create(['name' => 'Kelas 1', 'grade' => 1, 'is_active' => true]);
+    $students = collect(['FIRST', 'SECOND', 'THIRD'])->map(function ($nis) use ($unit, $config, $classroom): Student {
+        $student = memberSyncStudent($unit, $nis);
+        $student->enrollments()->create(['academic_year_id' => $config->academic_year_id, 'classroom_id' => $classroom->id, 'status' => 'active']);
+
+        return $student;
+    });
+    [$first, $second, $third] = $students;
+    $scope = AutosaveChanges::scope('semester', $config->id);
+    $foreign = Student::factory()->create(['school_id' => School::factory()->create()->id]);
+    $component = Livewire::withQueryParams(['workspace' => 1])->test(Scores::class);
+    $component->call('workspaceSave', $scope, [
+        ['id' => $first->id, 'changes' => [$factor->id => ['base' => null, 'value' => 80]]],
+        ['id' => $second->id, 'changes' => [$factor->id => ['base' => null, 'value' => '<script>']]],
+        ['id' => $third->id, 'changes' => ['result' => ['base' => null, 'value' => 100]]],
+        ['id' => $foreign->id, 'changes' => [$factor->id => ['base' => null, 'value' => 100]]],
+    ])->assertReturned(fn (array $rows) => $rows[$first->id]['result'] === '80.00'
+        && isset($rows[$second->id]['error'], $rows[$third->id]['error'], $rows[$foreign->id]['error']))->assertSet('scores', []);
+
+    $component->call('workspaceSave', $scope, [
+        ['id' => $first->id, 'changes' => [$factor->id => ['base' => null, 'value' => 55]]],
+    ])->assertReturned([$first->id => ['conflicts' => [$factor->id => 80.0]]]);
+    $component->call('workspaceAnalysis', '', null, null)
+        ->assertReturned(fn (array $data) => $data['total'] === 3 && $data['complete'] === 1 && $data['incomplete'] === 2);
+    $this->assertDatabaseCount('student_scores', 1);
+    $this->assertDatabaseHas('final_grades', ['student_id' => $first->id, 'final_score' => 80]);
+    $this->assertDatabaseCount('assessment_audit_logs', 1);
 });
 
 test('activity autosave rejects invalid, published, locked, and unauthorized edits', function () {

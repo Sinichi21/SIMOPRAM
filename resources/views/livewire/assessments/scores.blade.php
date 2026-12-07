@@ -1,6 +1,7 @@
 <div class="space-y-6" x-data="autosave" x-on:input="edit($event.target)"
     x-on:focusout="if ($event.target.matches('[data-autosave-field]')) flush()"
     x-on:keydown.enter="focusNext($event)" x-on:paste="paste($event)">
+    @include('livewire.assessments.attendance-calculation')
     @if ($selectedConfig && auth()->user()->can('assessments.scores.manage'))
         <div data-autosave-scope="{{ \App\Support\AutosaveChanges::scope('semester', $selectedConfig->id) }}">
             <x-autosave-status />
@@ -52,6 +53,7 @@
 
 
         <div class="flex flex-wrap gap-2">
+            <flux:button :href="route('assessments.scores', ['workspace' => 1])" wire:navigate>Data Workspace</flux:button>
 
             @can('assessments.calculate')
 
@@ -307,14 +309,9 @@
                                                    font-semibold
                                                    dark:bg-zinc-800"
                                         >
-                                            {{ number_format(
-                                                $automaticScore?->score ?? $scores[
-                                                    $student->id
-                                                ][
-                                                    $item->assessment_factor_id
-                                                ] ?? 0,
-                                                2
-                                            ) }}
+                                            @php($automaticValue = $automaticScore?->score ?? $scores[$student->id][$item->assessment_factor_id] ?? null)
+                                            {{ $automaticValue === null && config('attendance.verified_scoring') && $item->factor->source_type === 'attendance'
+                                                ? 'Belum tersedia' : number_format($automaticValue ?? 0, 2) }}
                                         </div>
 
                                         <p class="mt-1 text-xs text-zinc-500">
@@ -325,6 +322,11 @@
                                                 default => 'Terkunci · Nilai otomatis',
                                             } }}
                                         </p>
+                                        @if ($item->factor->source_type === 'attendance')
+                                            <flux:button size="xs" variant="ghost" x-on:click="afterSave('explainAttendance', {{ $student->id }})">
+                                                Detail Perhitungan
+                                            </flux:button>
+                                        @endif
 
                                     @else
 

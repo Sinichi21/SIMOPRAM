@@ -262,12 +262,7 @@
                     </td>
 
                     <td class="center">
-                        {{ number_format(
-                            $row[
-                                'presence_percentage'
-                            ],
-                            2
-                        ) }}%
+                        {{ $row['presence_percentage'] === null ? '—' : number_format($row['presence_percentage'], 2).'%' }}
                     </td>
                 </tr>
 

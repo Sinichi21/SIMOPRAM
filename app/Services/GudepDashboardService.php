@@ -100,8 +100,12 @@ class GudepDashboardService
         |--------------------------------------------------------------------------
         */
 
-        $sessionIds =
-            AttendanceSession::query()
+        $period = $semester ?? $academicYear;
+        $verified = config('attendance.verified_scoring');
+        $sessionIds = $verified && $academicYear
+            ? app(AttendanceCalculation::class)->reportSessions($academicYear->id, $semester?->id,
+                $period?->start_date?->toDateString(), $period?->end_date?->toDateString(), 'regular')->pluck('id')
+            : AttendanceSession::query()
                 ->whereHas(
                     'activity',
                     function ($query) use (
@@ -134,7 +138,7 @@ class GudepDashboardService
                 ->count();
 
         $attendanceCounts =
-            Attendance::query()
+            Attendance::query()->withValidParticipant()
                 ->whereIn(
                     'attendance_session_id',
                     $sessionIds
@@ -197,18 +201,7 @@ class GudepDashboardService
                 - $recorded
             );
 
-        $presencePercentage =
-            $participantSlots > 0
-                ? round(
-                    (
-                        ($present + $late)
-                        /
-                        $participantSlots
-                    )
-                    * 100,
-                    2
-                )
-                : 0;
+        $presencePercentage = app(AttendanceCalculation::class)->physicalPercentage($present + $late, $participantSlots, $recorded) ?? 0;
 
         /*
         |--------------------------------------------------------------------------

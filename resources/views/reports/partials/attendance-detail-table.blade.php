@@ -13,7 +13,10 @@
         </tr>
         <tr>
             @foreach ($groups as $group)
-                @foreach ($group['sessions'] as $session)<th class="min-w-12 border p-2" title="{{ $session->activity->title }} - {{ $session->name }} - {{ $session->open_at->format('d/m/Y H:i') }}">{{ $session->open_at->format('d') }}<br><small>{{ $session->open_at->format('H:i') }}</small></th>@endforeach
+                @foreach ($group['sessions'] as $session)
+                    @php($date = $session->actual_at ?? $session->open_at)
+                    <th class="min-w-12 border p-2" title="{{ $session->activity->title }} - {{ $session->name }} - {{ $date->format('d/m/Y H:i') }}">{{ $date->format('d') }}<br><small>{{ $date->format('H:i') }}</small></th>
+                @endforeach
                 @foreach (['H','T','S','I','A','?','% hadir','% bobot'] as $label)<th class="border p-2">{{ $label }}</th>@endforeach
             @endforeach
             @foreach (['H','T','S','I','A','?','% hadir','% bobot'] as $label)<th class="border p-2">{{ $label }}</th>@endforeach

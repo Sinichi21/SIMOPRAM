@@ -1,4 +1,7 @@
 <div class="space-y-6">
+    @if (config('attendance.verified_scoring'))
+        <flux:text>Rekap sementara latihan rutin. Persentase hadir dihitung dari presensi yang tercatat pada sesi terlaksana.</flux:text>
+    @endif
 
     <div
         class="flex flex-col gap-4
@@ -407,12 +410,7 @@
 
                         <td class="p-3 font-semibold">
 
-                            {{ number_format(
-                                $row[
-                                    'presence_percentage'
-                                ],
-                                2
-                            ) }}%
+                            {{ $row['presence_percentage'] === null ? '—' : number_format($row['presence_percentage'], 2).'%' }}
 
                         </td>
 

@@ -61,14 +61,15 @@ test('detail attendance separates types and distinguishes missing records from n
     detailAttendanceSession($data, '2026-09-05', 'camp', 'absent');
     detailAttendanceSession($data, '2027-01-08', 'regular', 'sick', true, true);
     Livewire::test(AttendanceDetail::class)->assertViewHas('sessionCount', 3)
-        ->assertViewHas('rows', function ($rows) use ($present, $missing, $excluded) {
-            $row = $rows->sole();
+        ->call('workspaceRows', 0)->assertReturned(function (array $block) use ($present, $missing, $excluded) {
+            $values = $block['rows'][0]['values'];
 
-            return $row['cells'][$present->id] === 'H' && $row['cells'][$missing->id] === '?' && $row['cells'][$excluded->id] === '-'
-                && $row['total']['participants'] === 2 && $row['total']['percentage'] === 50.0;
+            return $block['rows'][0]['editable'] === [] && $values['session-'.$present->id] === 'H'
+                && $values['session-'.$missing->id] === '?' && $values['session-'.$excluded->id] === '-'
+                && $values['summary-total-participants'] === 2 && $values['summary-total-percentage'] === '50%';
         })->set('period', 'year')->assertViewHas('sessionCount', 4)->assertViewHas('groups', fn ($groups) => $groups->count() === 2)
         ->set('activityType', 'special')->assertViewHas('sessionCount', 1)
-        ->assertViewHas('rows', fn ($rows) => $rows->sole()['total']['absent'] === 1)
+        ->call('workspaceRows', 0)->assertReturned(fn (array $block) => $block['rows'][0]['values']['summary-total-absent'] === 1)
         ->set('activityType', 'competition')->assertViewHas('sessionCount', 0)
         ->set('activityType', 'regular')->set('period', 'range')->set('startDate', '2026-08-14')->set('endDate', '2026-08-14')
         ->assertViewHas('sessionCount', 1)->set('endDate', '2026-08-01')->assertViewHas('filterError', fn ($error) => $error !== null);
@@ -91,11 +92,28 @@ test('regular attendance score excludes special activity absence but activity fa
 test('detail attendance protects tenant filters export and report permissions', function () {
     $data = detailAttendanceContext();
     detailAttendanceSession($data, '2026-08-07', 'regular', 'present');
-    $this->withSession(['active_school_id' => $data['school']->id])->get(route('reports.attendance.detail'))->assertOk();
+    $this->withSession(['active_school_id' => $data['school']->id])->get(route('reports.attendance.detail'))
+        ->assertSee('Data Workspace absensi');
     $this->get(route('reports.attendance'))->assertOk()->assertSee('Rekap Detail per Pertemuan');
     Livewire::test(AttendanceDetail::class)->call('exportExcel')->assertFileDownloaded();
     $foreign = AcademicYear::factory()->create();
-    Livewire::test(AttendanceDetail::class)->set('academicYearId', $foreign->id)->assertViewHas('sessionCount', 0)->assertViewHas('rows', fn ($rows) => $rows->isEmpty());
+    Livewire::test(AttendanceDetail::class)->set('academicYearId', $foreign->id)->assertViewHas('sessionCount', 0)
+        ->call('workspaceRows', 0)->assertStatus(422);
     $this->actingAs(User::factory()->create(['system_role' => 'student']));
     Livewire::test(AttendanceDetail::class)->assertForbidden();
+});
+
+test('attendance workspace loads a bounded block and applies the active search', function () {
+    $data = detailAttendanceContext();
+    $students = Student::factory()->count(50)->create(['school_id' => $data['school']->id, 'name' => 'Nama grid']);
+    foreach ($students as $student) {
+        $student->enrollments()->create(['academic_year_id' => $data['year']->id,
+            'classroom_id' => $data['classroom']->id, 'status' => 'active']);
+    }
+
+    Livewire::test(AttendanceDetail::class)->call('workspaceRows', 0)
+        ->assertReturned(fn (array $block) => $block['total'] === 51 && count($block['rows']) === 50)
+        ->call('workspaceRows', 50)->assertReturned(fn (array $block) => count($block['rows']) === 1)
+        ->set('search', $data['student']->nis)->call('workspaceRows', 0)
+        ->assertReturned(fn (array $block) => $block['total'] === 1 && $block['rows'][0]['id'] === $data['student']->id);
 });

@@ -4,6 +4,7 @@ use App\Models\Activity;
 use App\Models\Attendance;
 use App\Models\AttendanceSession;
 use App\Models\AttendanceSessionParticipant;
+use App\Models\Classroom;
 use App\Models\School;
 use App\Models\Student;
 use App\Models\User;
@@ -105,6 +106,10 @@ test('user with session management permission can create a session and its parti
         'school_id' => $school->id,
         'status' => 'active',
     ]);
+    app(SchoolContext::class)->set($school);
+    $classroom = Classroom::query()->create(['name' => 'Kelas Uji', 'grade' => 1, 'is_active' => true]);
+    $student->enrollments()->create(['academic_year_id' => $activity->academic_year_id, 'classroom_id' => $classroom->id, 'status' => 'active']);
+    app(SchoolContext::class)->clear();
     $user = User::factory()->create([
         'is_active' => true,
         'system_role' => 'school_admin',
@@ -133,6 +138,8 @@ test('user with session management permission can create a session and its parti
         ->assertCreated()
         ->assertJsonPath('data.name', 'Latihan sore')
         ->assertJsonPath('data.open_at', '2026-10-26 10:00:00')
+        ->assertJsonPath('data.planned_at', '2026-10-26 10:00:00')
+        ->assertJsonPath('data.execution_status', 'scheduled')
         ->assertJsonPath('data.close_at', '2026-10-26 11:00:00')
         ->assertJsonPath('data.allow_manual', true);
 
@@ -321,6 +328,7 @@ test('session management permission allows editing and toggling a session withou
         'allow_self_checkin' => false,
         'is_active' => true,
     ]);
+    $session->participants()->create(['student_id' => $student->id]);
     app(SchoolContext::class)->clear();
 
     $user = User::factory()->create([
@@ -356,6 +364,8 @@ test('session management permission allows editing and toggling a session withou
         ])
         ->assertOk()
         ->assertJsonPath('data.name', 'Nama sesi diperbarui')
+        ->assertJsonPath('data.id', $session->id)
+        ->assertJsonPath('data.planned_at', '2026-10-26 08:00:00')
         ->assertJsonPath('data.is_active', false);
 
     $this->withToken($token)

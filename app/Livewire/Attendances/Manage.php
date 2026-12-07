@@ -54,6 +54,12 @@ class Manage extends Component
 
     public string $participantClassroomId = '';
 
+    public string $actualAt = '';
+
+    public string $reconciliationReason = '';
+
+    public array $verificationSessions = [];
+
     public function mount(
         int $activityId
     ): void {
@@ -297,49 +303,19 @@ class Manage extends Component
         if ($this->editingSessionId) {
             $session =
                 AttendanceSession::query()
+                    ->where('activity_id', $this->activityId)
                     ->findOrFail(
                         $this->editingSessionId
                     );
 
-            $targetChanged =
-                $session->participant_scope
-                !==
-                $data['participant_scope']
-                ||
-                (int)
-                $session->participant_scope_id
-                !==
-                (int)
-                $data['participant_scope_id'];
-
-            if (
-                $targetChanged
-                &&
-                $session
-                    ->attendances()
-                    ->exists()
-            ) {
-                $this->addError(
-                    'participant_scope',
-                    'Target tidak dapat diubah karena absensi sudah memiliki data.'
-                );
-
-                return;
-            }
-
-            DB::transaction(function () use ($session, $data, $targetChanged, $attendanceService): void {
-                $session->update($data);
-
-                if ($targetChanged || ! $session->attendances()->exists()) {
-                    $attendanceService->syncParticipants($session);
-                }
-            });
+            $attendanceService->updateSession($session, $data);
 
             $message =
                 'Sesi absensi berhasil diperbarui.';
         } else {
             $data['created_by'] =
                 auth()->id();
+            $data['planned_at'] = $openAt;
 
             $session = DB::transaction(function () use ($data, $attendanceService): AttendanceSession {
                 $session = AttendanceSession::query()->create($data);
@@ -361,6 +337,32 @@ class Manage extends Component
             'success',
             $message
         );
+    }
+
+    public function reconcile(string $action, AttendanceService $service): void
+    {
+        abort_unless(auth()->user()->can('attendance_sessions.manage'), 403);
+        $recordsDate = in_array($action, ['complete', 'correct_date'], true);
+        $this->validate([
+            'reconciliationReason' => 'required|string|max:500',
+            'actualAt' => $recordsDate ? 'required|date_format:Y-m-d\TH:i|before_or_equal:now' : 'nullable|string',
+        ], attributes: ['reconciliationReason' => 'alasan rekonsiliasi', 'actualAt' => 'tanggal dan waktu aktual']);
+        $ids = $action === 'verify'
+            ? $this->validate(['verificationSessions' => 'required|array|max:30', 'verificationSessions.*' => 'integer|min:1|distinct'])['verificationSessions']
+            : [$this->selectedSessionId];
+        abort_unless(! in_array(null, $ids, true), 404);
+        $service->reconcileSessions($this->activityId, array_map('intval', $ids), $action,
+            $recordsDate ? Carbon::parse($this->actualAt) : null, trim($this->reconciliationReason));
+        $this->reset('verificationSessions', 'reconciliationReason', 'actualAt');
+        session()->flash('success', 'Status pelaksanaan presensi diperbarui.');
+    }
+
+    public function reconcileMissing(AttendanceService $service): void
+    {
+        abort_unless(auth()->user()->can('attendance.manual'), 403);
+        $session = AttendanceSession::query()->where('activity_id', $this->activityId)->findOrFail($this->selectedSessionId);
+        $count = $service->markUnrecordedAbsent($session, auth()->user());
+        session()->flash('success', $count.' presensi kosong ditandai alpa.');
     }
 
     public function selectSession(
@@ -523,15 +525,7 @@ class Manage extends Component
             return;
         }
 
-        DB::transaction(function () use ($session, $attendanceService): void {
-            if (! $session->is_active && ! $session->attendances()->exists()) {
-                $attendanceService->syncParticipants($session);
-            }
-
-            $session->update([
-                'is_active' => ! $session->is_active,
-            ]);
-        });
+        $session = $attendanceService->setSessionAccess($session, ! $session->is_active);
 
         if (! $session->is_active) {
             $this->selectedSessionId = null;
@@ -541,7 +535,7 @@ class Manage extends Component
             'success',
             $session->is_active
                 ? 'Sesi absensi berhasil diaktifkan.'
-                : 'Sesi absensi dinonaktifkan dan tidak akan dihitung.'
+                : 'Akses presensi ditutup.'
         );
     }
 
@@ -755,6 +749,7 @@ class Manage extends Component
                             'attendance_session_id',
                             $selectedSession->id
                         )
+                        ->where('activity_id', $selectedSession->activity_id)
                         ->get()
                         ->keyBy(
                             'student_id'
