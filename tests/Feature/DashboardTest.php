@@ -44,5 +44,7 @@ test('users without an active school can visit the dashboard', function () {
     $this->actingAs($user)
         ->get(route('dashboard'))
         ->assertOk()
+        ->assertSee('wire:snapshot', false)
+        ->assertSee('simpram-app', false)
         ->assertSee('Pilih sekolah aktif terlebih dahulu.');
 });

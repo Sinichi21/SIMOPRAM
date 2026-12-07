@@ -21,7 +21,18 @@ mkdir -p "$TEST_DIR/project/storage/app/private" "$TEST_DIR/project/public/stora
 touch "$TEST_DIR/project/storage/app/private/secret.txt" "$TEST_DIR/project/public/storage/upload.txt"
 mkdir -p "$TEST_DIR/project/bootstrap/cache/views"
 touch "$TEST_DIR/project/bootstrap/cache/views/compiled.php"
-cp "$SCRIPT_DIR/package-release.sh" "$TEST_DIR/project/scripts/"
+cp "$SCRIPT_DIR/package-release.sh" "$SCRIPT_DIR/runtime-health.php" "$TEST_DIR/project/scripts/"
+git -C "$TEST_DIR/project" init -q
+git -C "$TEST_DIR/project" -c user.name=Test -c user.email=test@example.test commit --allow-empty -qm fixture
+revision="$(git -C "$TEST_DIR/project" rev-parse HEAD)"
+cat > "$TEST_DIR/project/scripts/http-health.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s:%s/login:%s\n' "$1" "$2" "$3" >> "$COMMAND_LOG"
+case "${FAIL_COMMAND:-}:$3:$1" in
+  candidate-500:candidate:*/new|health-500:active:*/new|wrong-origin:active:*/new) exit 42 ;;
+esac
+SH
 bash "$TEST_DIR/project/scripts/package-release.sh" "$TEST_DIR/release.tar.gz"
 tar -tzf "$TEST_DIR/release.tar.gz" > "$TEST_DIR/archive-files"
 grep -Fxq 'public/build/manifest.json' "$TEST_DIR/archive-files" || fail 'Build missing from archive'
@@ -41,6 +52,7 @@ cat > "$TEST_DIR/bin/php" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == -r ]]; then
+  if [[ "$2" == *getCached* && "${FAIL_COMMAND:-}" == wrong-cache ]]; then exit 43; fi
   if [[ "$2" == *tempnam* ]]; then
     [[ "${AS_FPM:-}" == 1 ]] || exit 43
     if [[ "${FAIL_COMMAND:-}" == fpm-unwritable ]]; then
@@ -54,6 +66,13 @@ if [[ "$1" == -r ]]; then
     [[ "${AS_FPM:-}" == 1 ]] || exit 43
   fi
   exit 0
+fi
+if [[ "$1" == */composer ]]; then
+  exec "$@"
+fi
+if [[ "$1" == scripts/runtime-health.php ]]; then
+  [[ "${FAIL_COMMAND:-}:$2:$PWD" != queue:restart:queue:*/new ]]
+  exit
 fi
 if [[ "${1:-}" == -d ]]; then
   shift 2
@@ -80,6 +99,10 @@ SH
 cat > "$TEST_DIR/bin/sudo" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == '-n /usr/bin/systemctl '* ]]; then
+  printf 'systemctl:%s\n' "$*" >> "$COMMAND_LOG"
+  exit 0
+fi
 [[ "$1 $2 $3 $4 $5 $6" == '-n -u simopram-web -g simopram-web --' ]]
 shift 6
 AS_FPM=1 exec "$@"
@@ -96,6 +119,16 @@ cat > "$TEST_DIR/bin/chgrp" <<'SH'
 #!/usr/bin/env bash
 [[ "$1" == simopram-web ]]
 SH
+cat > "$TEST_DIR/bin/setfacl" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
+  cat > "$TEST_DIR/bin/df" <<'SH'
+#!/usr/bin/env bash
+printf 'Filesystem Field Field Available\nfixture - - 99999999999\n'
+SH
+fi
 if ! command -v flock >/dev/null; then
   cat > "$TEST_DIR/bin/flock" <<'SH'
 #!/usr/bin/env bash
@@ -144,7 +177,7 @@ SH
 chmod +x "$TEST_DIR/bin/"*
 export PATH="$TEST_DIR/bin:$PATH"
 
-for scenario in success preflight-only config:cache route:cache view:cache migrate queue:restart up missing-env storage-unwritable fpm-unwritable unhealthy-current health-500 wrong-origin pending-unsafe pending-safe; do
+for scenario in success preflight-only config:cache route:cache view:cache migrate queue:restart missing-env storage-unwritable fpm-unwritable wrong-cache unhealthy-current candidate-500 health-500 wrong-origin pending-unsafe pending-safe; do
   case_dir="$TEST_DIR/$scenario"
   mkdir -p "$case_dir/shared/storage/framework/views" "$case_dir/releases/old"
   touch "$case_dir/shared/storage/framework/views/active-release.php"
@@ -153,14 +186,17 @@ for scenario in success preflight-only config:cache route:cache view:cache migra
   ln -s "$case_dir/shared/storage" "$case_dir/releases/old/storage"
   ln -s "$case_dir/releases/old" "$case_dir/current"
   cp "$TEST_DIR/release.tar.gz" "$case_dir/archive.tar.gz"
+  touch "$case_dir/commands.log"
   if [[ "$scenario" == missing-env ]]; then
     rm "$case_dir/shared/.env"
   fi
 
   status=0
+  archive_hash="$(sha256sum "$case_dir/archive.tar.gz" | cut -d ' ' -f1)"
   APP_DIR="$case_dir" ARCHIVE="$case_dir/archive.tar.gz" RELEASE_ID=new \
     PHP_BIN=php FPM_USER=simopram-web FPM_GROUP=simopram-web HEALTH_BASE_URL=https://simopram.example.test \
-    ROLLBACK_SAFE_MIGRATIONS="$( [[ "$scenario" == pending-safe ]] && echo 1 || echo 0 )" \
+    EXPECTED_SHA="$revision" EXPECTED_ARCHIVE_HASH="$archive_hash" \
+    MIGRATION_APPROVED_SHA="$( [[ "$scenario" == pending-safe ]] && echo "$revision" || true )" \
     PREFLIGHT_ONLY="$( [[ "$scenario" == preflight-only ]] && echo 1 || echo 0 )" \
     FAIL_COMMAND="$scenario" COMMAND_LOG="$case_dir/commands.log" \
     bash "$SCRIPT_DIR/deploy.sh" > "$case_dir/output.log" 2>&1 || status=$?
@@ -171,9 +207,10 @@ for scenario in success preflight-only config:cache route:cache view:cache migra
     [[ -L "$case_dir/current/.env" && -L "$case_dir/current/storage" ]] || fail 'Shared data links missing'
     [[ ! -f "$case_dir/archive.tar.gz" ]] || fail 'Uploaded archive not cleaned up'
     view_line=$(grep -n 'artisan view:cache' "$case_dir/commands.log" | cut -d: -f1)
-    down_line=$(grep -n 'artisan down' "$case_dir/commands.log" | cut -d: -f1)
     migrate_line=$(grep -n 'artisan migrate ' "$case_dir/commands.log" | cut -d: -f1)
-    (( view_line < down_line && down_line < migrate_line )) || fail 'Blade cache must succeed before maintenance and migration'
+    candidate_line=$(grep -n '/login:candidate' "$case_dir/commands.log" | cut -d: -f1)
+    active_line=$(grep -n '/login:active' "$case_dir/commands.log" | cut -d: -f1)
+    (( view_line < migrate_line && migrate_line < candidate_line && candidate_line < active_line )) || fail 'Cache, migration and HTTP checks ran out of order'
     grep -Fq '/new:https://simopram.example.test/login' "$case_dir/commands.log" || fail 'New release was not checked through HTTP'
   elif [[ "$scenario" == preflight-only ]]; then
     [[ "$status" == 0 ]] || { cat "$case_dir/output.log"; fail 'Preflight-only rejected'; }
@@ -199,17 +236,17 @@ for scenario in success preflight-only config:cache route:cache view:cache migra
     grep -Fq 'fake-failing-view.blade.php' "$case_dir/output.log" || fail 'Missing failing Blade file'
     [[ "$status" == 42 ]] || fail 'Blade diagnostic masked the original exit status'
   fi
-  if [[ "$scenario" == queue:restart || "$scenario" == up || "$scenario" == health-500 || "$scenario" == wrong-origin ]]; then
+  if [[ "$scenario" == queue:restart || "$scenario" == health-500 || "$scenario" == wrong-origin ]]; then
     grep -Fq 'Application rollback restored' "$case_dir/output.log" || fail 'Missing activation rollback status'
     grep -Fq 'Restored release passed HTTP checks' "$case_dir/output.log" || fail 'Rollback release was not checked through HTTP'
-  fi
-  if [[ "$scenario" == health-500 ]] && grep -Fq 'artisan queue:restart' "$case_dir/commands.log"; then
-    fail 'Queue workers restarted before HTTP validation'
   fi
   if [[ "$scenario" == fpm-unwritable || "$scenario" == unhealthy-current || "$scenario" == pending-unsafe ]]; then
     if grep -Eq 'artisan (down|migrate) ' "$case_dir/commands.log"; then fail "Deployment mutated runtime before passing $scenario"; fi
   fi
   [[ ! -f "$case_dir/shared/storage/framework/down" ]] || fail "Application left in maintenance: $scenario"
+  if grep -Eq 'artisan (down|up)( |$)' "$case_dir/commands.log"; then
+    fail "Routine deployment changed application maintenance mode: $scenario"
+  fi
   if compgen -G "$case_dir/releases/new/public/deploy-health-*.txt" > /dev/null; then
     fail "HTTP release marker left behind: $scenario"
   fi
@@ -221,4 +258,17 @@ for scenario in success preflight-only config:cache route:cache view:cache migra
   echo "PASS: $scenario"
 done
 
+case_dir="$TEST_DIR/success"
+archive_hash="$(sha256sum "$TEST_DIR/release.tar.gz" | cut -d ' ' -f1)"
+for release in new next final; do
+  cp "$TEST_DIR/release.tar.gz" "$case_dir/archive.tar.gz"
+  APP_DIR="$case_dir" ARCHIVE="$case_dir/archive.tar.gz" RELEASE_ID="$release" \
+    PHP_BIN=php FPM_USER=simopram-web FPM_GROUP=simopram-web HEALTH_BASE_URL=https://simopram.example.test \
+    EXPECTED_SHA="$revision" EXPECTED_ARCHIVE_HASH="$archive_hash" COMMAND_LOG="$case_dir/commands.log" \
+    bash "$SCRIPT_DIR/deploy.sh" > "$case_dir/repeat.log" 2>&1 ||
+    { cat "$case_dir/repeat.log"; fail "Rerun or consecutive release failed: $release"; }
+  [[ "$(readlink "$case_dir/current")" == "$case_dir/releases/$release" ]] || fail "Unexpected active release: $release"
+  [[ -f "$case_dir/shared/storage/framework/views/active-release.php" ]] || fail 'Shared storage changed on rerun'
+done
+echo 'PASS: same-artifact rerun and three consecutive simulated activations'
 echo 'Deployment packaging, activation, and rollback tests passed.'
