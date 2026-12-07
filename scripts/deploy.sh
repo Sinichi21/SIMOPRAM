@@ -95,7 +95,17 @@ restart_services() {
 }
 
 verify_services() {
-  (cd "$1" && "$PHP_BIN" scripts/runtime-health.php reverb && "$PHP_BIN" scripts/runtime-health.php queue)
+  (
+    cd "$1" || exit 1
+    for attempt in {1..5}; do
+      if "$PHP_BIN" scripts/runtime-health.php reverb; then
+        "$PHP_BIN" scripts/runtime-health.php queue
+        exit $?
+      fi
+      sleep 1
+    done
+    exit 1
+  )
 }
 
 as_fpm() {

@@ -133,6 +133,12 @@ jobs:
           sudo systemctl start mysql redis-server php8.3-fpm nginx
       - name: Verify consecutive deployments and rollback
         run: bash scripts/test-deploy-runtime.sh "$RUNNER_TEMP/simopram-release.tar.gz"
+      - name: Show isolated runtime logs on failure
+        if: failure()
+        run: |
+          sudo tail -n 60 /var/log/nginx/error.log || true
+          sudo journalctl --no-pager -n 100 -u php8.3-fpm -u simopram-queue -u simopram-reverb || true
+          sudo tail -n 70 /var/www/simopram-ci/shared/storage/logs/laravel.log || true
       - name: Publish qualified release
         uses: actions/upload-artifact@v7
         with:
