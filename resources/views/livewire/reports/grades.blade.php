@@ -17,7 +17,176 @@
             </p>
         </div>
 
+        @can('reports.grades.view')
+            <flux:button wire:click="$set('showMonitoring', true)">Monitoring Penilaian</flux:button>
+            <flux:modal wire:model="showMonitoring" class="md:w-4xl">
+                <div class="space-y-4">
+                    <flux:heading size="lg">Monitoring Kelengkapan Penilaian</flux:heading>
+                    @if ($showMonitoring)
+                        @if ($monitor)
+                            <flux:text>{{ $monitor['summary']['total'] }} anggota, {{ $monitor['summary']['empty'] }} belum diisi,
+                                {{ $monitor['summary']['inProgress'] }} dalam proses, {{ $monitor['summary']['complete'] }} lengkap,
+                                {{ $monitor['summary']['finalized'] }} final, {{ $monitor['summary']['published'] }} dipublikasikan,
+                                progres {{ $monitor['summary']['percent'] }}%.</flux:text>
+                            <flux:select label="Kelompokkan berdasarkan" wire:model.live="monitorGroup">
+                                <option value="classroom">Rombongan belajar</option>
+                                <option value="level">Golongan</option>
+                                <option value="grade">Tingkatan kelas</option>
+                                <option value="unit">Barung atau regu</option>
+                            </flux:select>
+                            <flux:select label="Urutkan cakupan" wire:model.live="monitorSort">
+                                <option value="name">Nama cakupan</option>
+                                <option value="progress">Progres tertinggi</option>
+                                <option value="total">Anggota terbanyak</option>
+                            </flux:select>
+                            <div class="overflow-x-auto">
+                                <table class="w-full text-left text-sm">
+                                    <thead><tr><th>Cakupan</th><th>Total</th><th>Belum diisi</th><th>Dalam proses</th><th>Lengkap</th><th>Final</th><th>Progres</th><th>Aksi</th></tr></thead>
+                                    <tbody>
+                                        @forelse ($monitor['rows'] as $id => $row)
+                                            <tr wire:key="monitor-{{ $monitorGroup }}-{{ $id }}">
+                                                <td>{{ $row['name'] }}</td><td>{{ $row['total'] }}</td><td>{{ $row['empty'] }}</td>
+                                                <td>{{ $row['inProgress'] }}</td><td>{{ $row['complete'] }}</td><td>{{ $row['finalized'] }}</td><td>{{ $row['percent'] }}%</td>
+                                                <td><flux:button size="sm" wire:click="$set('monitorDetail', {{ $id }})">Detail</flux:button></td>
+                                            </tr>
+                                        @empty
+                                            <tr><td colspan="8">Tidak ada anggota pada periode ini.</td></tr>
+                                        @endforelse
+                                    </tbody>
+                                </table>
+                            </div>
+                            @if ($monitorDetail !== null && $monitor['rows']->has($monitorDetail))
+                                <flux:heading>{{ $monitor['rows'][$monitorDetail]['name'] }}</flux:heading>
+                                <flux:input label="Cari nama anggota" wire:model.live.debounce.300ms="monitorSearch" />
+                                <flux:select label="Status nilai" wire:model.live="monitorStatus">
+                                    <option value="all">Semua status</option>
+                                    <option value="empty">Belum diisi</option>
+                                    <option value="in-progress">Dalam proses</option>
+                                    <option value="complete">Lengkap</option>
+                                    <option value="finalized">Difinalisasi</option>
+                                    <option value="published">Dipublikasikan</option>
+                                </flux:select>
+                                <div class="overflow-x-auto">
+                                    <table class="w-full text-left text-sm">
+                                        <thead><tr><th>Anggota</th><th>Kelas</th><th>Golongan</th><th>Komponen terisi</th><th>Komponen kosong</th><th>Status</th><th>Terakhir diperbarui</th></tr></thead>
+                                        <tbody>
+                                            @forelse ($monitor['details'] as $member)
+                                                <tr wire:key="monitor-member-{{ $member['id'] }}">
+                                                    <td>{{ $member['name'] }}</td><td>{{ $member['classroom'] ?? '—' }}</td><td>{{ $member['level'] ?? '—' }}</td>
+                                                    <td>{{ $member['filled'] ?: '—' }}</td><td>{{ $member['missing'] ?: '—' }}</td>
+                                                    <td>{{ $member['published'] ? 'Dipublikasikan' : ($member['finalized'] ? 'Final' : ($member['complete'] ? 'Lengkap' : ($member['started'] ? 'Dalam proses' : 'Belum diisi'))) }}</td>
+                                                    <td>{{ $member['updated'] ?? '—' }} @if ($member['editor'])<br>{{ $member['editor'] }}@endif</td>
+                                                </tr>
+                                            @empty
+                                                <tr><td colspan="7">Anggota tidak ditemukan.</td></tr>
+                                            @endforelse
+                                        </tbody>
+                                    </table>
+                                </div>
+                                {{ $monitor['details']->links() }}
+                                @can('assessments.scores.view')
+                                    <flux:button :href="route('assessments.scores')">Buka Penginputan Nilai</flux:button>
+                                @endcan
+                            @endif
+                        @else
+                            <flux:text>Konfigurasi penilaian aktif tidak ditemukan.</flux:text>
+                        @endif
+                    @endif
+                </div>
+            </flux:modal>
+        @endcan
+
         @can('reports.export')
+            <flux:button wire:click="$set('showScopedExport', true)" :disabled="$isOfficialSnapshot">Ekspor Hasil Penilaian</flux:button>
+            <flux:modal wire:model="showScopedExport" class="md:w-lg">
+                <div class="space-y-4">
+                    <flux:heading size="lg">Ekspor Hasil Penilaian</flux:heading>
+                    @if ($showScopedExport)
+                        <flux:select label="Cakupan" wire:model.live="exportScopeType">
+                            <option value="all">Seluruh anggota</option>
+                            <option value="level">Golongan</option>
+                            <option value="grade">Tingkatan kelas</option>
+                            <option value="classroom">Rombongan belajar</option>
+                            <option value="unit">Barung atau regu</option>
+                            <option value="student">Anggota tertentu</option>
+                        </flux:select>
+                        @if ($exportScopeType !== 'all')
+                            @if ($exportScopeType === 'student')
+                                <flux:input label="Cari nama anggota" wire:model.live.debounce.300ms="exportSearch" />
+                            @endif
+                            <div wire:key="export-selection-{{ $exportScopeType }}" class="max-h-48 space-y-2 overflow-y-auto">
+                                @foreach ($this->scopedOptions as $id => $label)
+                                    <flux:checkbox wire:key="export-option-{{ $exportScopeType }}-{{ $id }}"
+                                        wire:model.live="exportSelection" value="{{ $id }}" :label="$label" />
+                                @endforeach
+                            </div>
+                        @endif
+                        <flux:text>{{ $summary['complete'] }} dari {{ $summary['total'] }} anggota memiliki nilai lengkap.</flux:text>
+                        <flux:text>{{ $summary['finalized'] ?? 0 }} anggota difinalisasi.</flux:text>
+                        @if ($summary['total'])
+                            <progress class="w-full" aria-label="Kelengkapan nilai" value="{{ $summary['complete'] }}" max="{{ $summary['total'] }}"></progress>
+                        @else
+                            <flux:text>Tidak ada anggota dalam cakupan terpilih.</flux:text>
+                        @endif
+                        <flux:select label="Jenis ekspor" wire:model.live="exportMode">
+                            <option value="draft">Sementara (data berjalan)</option>
+                            <option value="final">Final</option>
+                        </flux:select>
+                        @if ($exportMode === 'final' && $summary['complete'] < $summary['total'])
+                            <flux:text>Lengkapi nilai wajib semua anggota terpilih untuk mengekspor hasil final.</flux:text>
+                        @elseif ($exportMode === 'final' && ! ($summary['attendanceCurrent'] ?? true))
+                            <flux:text>Sinkronkan nilai kehadiran anggota terpilih sebelum mengekspor hasil final.</flux:text>
+                        @endif
+                        <flux:error name="export" />
+                        <flux:error name="scores" />
+                        <flux:error name="semester" />
+                        <flux:error name="reopenReason" />
+                        @if (session('grade-export-status'))
+                            <flux:text role="status">{{ session('grade-export-status') }}</flux:text>
+                        @endif
+                        @canany(['assessments.finalize', 'semester_closures.manage'])
+                            @if ($summary['total'] > 0)
+                                <div class="space-y-2 border-t border-zinc-200 pt-4 dark:border-zinc-700">
+                                    <flux:button wire:click="changeMemberFinalization" wire:loading.attr="disabled"
+                                        :disabled="($summary['finalized'] ?? 0) === $summary['total']"
+                                        wire:confirm="Finalisasi dan kunci nilai anggota dalam cakupan ini?">Finalisasi Nilai</flux:button>
+                                    @if ($summary['finalized'] ?? 0)
+                                        @can('semester_closures.manage')
+                                            <flux:textarea label="Alasan pembukaan kembali" wire:model="reopenReason" />
+                                            <flux:button wire:click="changeMemberFinalization(true)" wire:loading.attr="disabled"
+                                                wire:confirm="Buka kembali nilai final dalam cakupan ini?">Buka Kembali Nilai</flux:button>
+                                        @endcan
+                                    @endif
+                                </div>
+                            @endif
+                        @endcanany
+                        <div class="flex flex-wrap justify-end gap-2">
+                            <flux:modal.close><flux:button>Batal</flux:button></flux:modal.close>
+                            <flux:button wire:click="exportExcel(true)" wire:loading.attr="disabled" data-file-preview :disabled="! $canExport">Ekspor Excel</flux:button>
+                            <form action="{{ route('reports.grades.pdf') }}" method="post" target="_blank" rel="noopener noreferrer">
+                                @csrf
+                                <input type="hidden" name="academic_year_id" value="{{ $academicYearId }}">
+                                <input type="hidden" name="semester_id" value="{{ $semesterId }}">
+                                <input type="hidden" name="mode" value="{{ $exportMode }}">
+                                <input type="hidden" name="scope" value="{{ $exportScopeType }}">
+                                <input type="hidden" name="review" value="1">
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="hide_signatures" value="1">
+                                    Sembunyikan tanda tangan pada pratinjau
+                                </label>
+                                @foreach ($exportSelection as $id)
+                                    <input wire:key="export-pdf-selection-{{ $id }}" type="hidden" name="selection[]" value="{{ $id }}">
+                                @endforeach
+                                <flux:button type="submit" variant="primary" :disabled="! $canExport" wire:loading.attr="disabled">Pratinjau PDF</flux:button>
+                                @if ($exportMode === 'final' && $canExport && ($summary['finalized'] ?? 0) === $summary['total'])
+                                    <flux:button type="submit" name="issue" value="1"
+                                        x-on:click="if (!confirm('Terbitkan dan arsipkan PDF final ini?')) $event.preventDefault()">Terbitkan PDF Resmi</flux:button>
+                                @endif
+                            </form>
+                        </div>
+                    @endif
+                </div>
+            </flux:modal>
             @php
                 $exportScope = $selectedConfig && ! $isOfficialSnapshot
                     ? json_encode([\App\Support\AutosaveChanges::scope('semester', $selectedConfig->id)]) : null;
@@ -121,6 +290,9 @@
 
             </div>
 
+        @endcan
+        @can('assessment_audit.view')
+            <flux:button :href="route('assessment-audit.index')">Riwayat Penilaian</flux:button>
         @endcan
 
 

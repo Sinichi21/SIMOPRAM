@@ -14,6 +14,7 @@ use App\Services\AssessmentAuditService;
 use App\Services\AssessmentService;
 use App\Services\AttendanceCalculation;
 use App\Services\SemesterClosureService;
+use App\Services\StudentScoreWriter;
 use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Database\Eloquent\Builder;
@@ -80,6 +81,7 @@ class Scores extends Component
         abort_unless(auth()->user()?->can('assessments.scores.manage'), 403);
         $grade = FinalGrade::query()->where('assessment_config_id', $this->configId)->where('student_id', $studentId)->first();
         abort_unless($grade, 404);
+        abort_if($grade->finalized_at, 409, 'Nilai anggota telah difinalisasi.');
         $this->descriptionGradeId = $grade->id;
         $this->descriptionText = $grade->description ?? '';
         $this->suggestedDescription = $grade->getRawOriginal('description') ?? '';
@@ -97,7 +99,11 @@ class Scores extends Component
             $this->descriptionText = trim($this->descriptionText);
             $this->validate(['descriptionText' => ['required', 'string', 'max:2000']]);
         }
-        $grade->update(['manual_description' => $useSuggestion ? null : $this->descriptionText]);
+        DB::transaction(function () use ($grade, $useSuggestion): void {
+            app(StudentScoreWriter::class)->assertMemberOpen($grade->assessment_config_id, $grade->student_id);
+            app(SemesterClosureService::class)->assertOpen($grade->config->academic_year_id, $grade->config->semester_id);
+            $grade->update(['manual_description' => $useSuggestion ? null : $this->descriptionText]);
+        }, 3);
         $this->showDescriptionEditor = false;
         session()->flash('success', $useSuggestion ? 'Deskripsi kembali mengikuti predikat.' : 'Deskripsi khusus siswa berhasil disimpan.');
         if ($this->workspace) {
@@ -266,9 +272,9 @@ class Scores extends Component
                         'result' => $grade?->calculated_at ? $grade->final_score : null,
                         'grade' => $grade?->letter_grade,
                         'description' => $grade?->description,
-                        'complete' => $grade?->calculated_at ? 'Lengkap' : 'Belum Lengkap',
+                        'complete' => $grade?->finalized_at ? 'Final' : ($grade?->calculated_at ? 'Lengkap' : 'Belum Lengkap'),
                     ] + $studentScores->map->score->all(),
-                    'editable' => $editable ? $config->items->filter(fn ($item) => $item->factor->source_type === 'manual'
+                    'editable' => $editable && ! $grade?->finalized_at ? $config->items->filter(fn ($item) => $item->factor->source_type === 'manual'
                         && (int) $config->participation_factor_id !== (int) $item->assessment_factor_id
                         && ($studentScores->get($item->assessment_factor_id)?->source ?? 'manual') === 'manual')
                         ->pluck('assessment_factor_id')->values()->all() : [],
@@ -393,6 +399,7 @@ class Scores extends Component
                 $student = Student::query()->where('status', 'active')
                     ->whereHas('enrollments', fn ($query) => $query->where('academic_year_id', $config->academic_year_id))
                     ->findOrFail($studentId);
+                app(StudentScoreWriter::class)->assertMemberOpen($config->id, $student->id);
                 $scores = StudentScore::query()->where('assessment_config_id', $config->id)
                     ->where('student_id', $student->id)->lockForUpdate()->get()->keyBy('assessment_factor_id');
                 $rules = $config->items

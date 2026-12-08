@@ -71,7 +71,18 @@ deploy() {
     MIGRATION_APPROVED_SHA="${APPROVAL:-}" bash -s < scripts/deploy.sh
 }
 
+assert_pdf_runtime() {
+  local response
+  response="$(curl --fail --silent --show-error --max-time 20 --include \
+    -H 'Host: simopram-ci.test' -H 'X-Simopram-Release: current' http://127.0.0.1:9083/_deploy/runtime)"
+  grep -Fixq 'X-Simopram-PDF: rendered' <<< "${response//$'\r'/}"
+  grep -Fxq "$1" <<< "${response//$'\r'/}"
+  [[ "$(readlink -f "$app/current/storage/fonts")" == "$app/shared/storage/fonts" ]]
+}
+
 APPROVAL="$revision" deploy acceptance-1
+assert_pdf_runtime acceptance-1
+sudo -u www-data touch "$app/shared/storage/fonts/.acceptance-persist"
 deploy acceptance-1
 printf '\n<!-- deployment acceptance Blade change -->\n' >> "$fixture/resources/views/landing/index.blade.php"
 printf '\n/* deployment acceptance frontend change */\n' >> "$(find "$fixture/public/build/assets" -name '*.css' -print -quit)"
@@ -81,6 +92,7 @@ package_variant() {
 package_variant blade
 trap 'rm -rf -- "$fixture"; rm -f -- "$fixture".*.tar.gz' EXIT
 deploy acceptance-2 "$fixture.blade.tar.gz"
+assert_pdf_runtime acceptance-2
 sudo -u www-data test -x "$app/current"
 
 cat > "$fixture/database/migrations/2099_01_01_000000_add_deployment_probe_table.php" <<'PHP'
@@ -102,6 +114,7 @@ package_variant migration
 if deploy migration-unapproved "$fixture.migration.tar.gz"; then exit 1; fi
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-2" ]]
 APPROVAL="$revision" deploy acceptance-3 "$fixture.migration.tar.gz"
+assert_pdf_runtime acceptance-3
 mysql_ci -N simopram_deploy_ci -e "SHOW TABLES LIKE 'deployment_acceptance_probe'" | grep -Fx deployment_acceptance_probe
 
 runtime_directory="$app/shared/storage/app/private/journal-uploads"
@@ -110,6 +123,14 @@ if deploy denied-cache > "$fixture/permission.log" 2>&1; then exit 1; fi
 sudo setfacl -x u:www-data "$runtime_directory"
 grep -F 'PHP used a fallback temp directory' "$fixture/permission.log"
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+
+font_directory="$app/shared/storage/fonts"
+sudo setfacl -m u:www-data:rx "$font_directory"
+if deploy denied-font-cache > "$fixture/font-permission.log" 2>&1; then exit 1; fi
+sudo setfacl -x u:www-data "$font_directory"
+grep -F "FPM runtime path $font_directory:" "$fixture/font-permission.log"
+[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+assert_pdf_runtime acceptance-3
 
 mv "$fixture/public/index.php" "$fixture/public/application.php"
 cat > "$fixture/public/index.php" <<'PHP'
@@ -124,6 +145,8 @@ package_variant failure
 if deploy rollback-probe "$fixture.failure.tar.gz" > "$fixture/http-rollback.log" 2>&1; then exit 1; fi
 grep -F 'Failed during Confirm the public origin serves the new release' "$fixture/http-rollback.log"
 grep -F 'Restored release passed HTTP checks' "$fixture/http-rollback.log"
+assert_pdf_runtime acceptance-3
+sudo -u www-data test -f "$app/shared/storage/fonts/.acceptance-persist"
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 sudo -u simopram-deploy cmp "$app/shared/.env" "$app/shared/integration-preserve"
 sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-upload"
@@ -155,4 +178,5 @@ grep -F 'Failed during Check queue execution and Reverb WebSocket' "$fixture/que
 grep -F 'Restored release passed HTTP checks' "$fixture/queue-rollback.log"
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 systemctl is-active --quiet simopram-queue.service
+assert_pdf_runtime acceptance-3
 echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, FPM permissions, lock, HTTP and queue rollback'

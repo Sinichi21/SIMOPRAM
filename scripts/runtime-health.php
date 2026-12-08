@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\User;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Contracts\Console\Kernel as ConsoleKernel;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Request;
@@ -98,6 +99,31 @@ try {
         }
     }
 
+    $stage = 'DomPDF runtime';
+    $pdf = Pdf::loadHTML('<p style="font-family: DejaVu Sans">SIMPRAM PDF — Pramuka</p>');
+    $options = $pdf->getDomPDF()->getOptions();
+    $fonts = realpath(storage_path('fonts'));
+    if ($fonts === false || realpath($options->getFontDir()) !== $fonts || realpath($options->getFontCache()) !== $fonts
+        || ! is_file($pdf->getDomPDF()->getFontMetrics()->getFont('DejaVu Sans').'.ttf')) {
+        throw new RuntimeException('DomPDF shared font directory or bundled font is unavailable');
+    }
+    foreach ([$options->getFontCache(), $options->getTempDir()] as $directory) {
+        $temporary = @tempnam($directory, '.dompdf-');
+        if ($temporary === false) {
+            throw new RuntimeException('DomPDF runtime path is not writable');
+        }
+        try {
+            if (dirname($temporary) !== realpath($directory) || file_put_contents($temporary, 'SIMPRAM PDF') === false) {
+                throw new RuntimeException('Cannot write to the configured DomPDF runtime path');
+            }
+        } finally {
+            unlink($temporary);
+        }
+    }
+    if (! str_starts_with($pdf->output(), '%PDF-')) {
+        throw new RuntimeException('DomPDF did not produce a valid PDF header');
+    }
+
     $stage = 'dashboard account';
     $user = User::query()->find((int) config('deployment.smoke_user_id'));
     if (! $user?->is_active || $user->isSystemAdmin()
@@ -117,6 +143,7 @@ try {
 
     header('Content-Type: text/plain');
     header('Cache-Control: no-store');
+    header('X-Simopram-PDF: rendered');
     echo $release;
 } catch (Throwable $exception) {
     error_log("SIMOPRAM deploy probe failed at {$stage}: ".$exception::class);

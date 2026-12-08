@@ -197,13 +197,9 @@
 @include('reports.pdf.partials.verification-footer')
 
 @php
-    $signatoryService = app(\App\Services\DocumentSignatoryService::class);
-
-    $principal = $signatoryService->configured($documentSetting, 'principal', (int) $school->id);
-    $responsible = $selectedCoach
-        ? null
-        : $signatoryService->configured($documentSetting, 'responsible', (int) $school->id);
-    $coordinator = $signatoryService->configured($documentSetting, 'coordinator', (int) $school->id);
+    $principal = $signatories['principal'] ?? null;
+    $responsible = $signatories['responsible'] ?? null;
+    $coordinator = $signatories['coordinator'] ?? null;
 
     $responsibleCoach = $selectedCoach ?? $documentSetting?->responsibleCoach;
 

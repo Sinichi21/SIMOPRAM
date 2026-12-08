@@ -29,6 +29,7 @@ class FinalGrade extends Model
             'final_score' => 'float',
             'attendance_source_version' => 'integer',
             'calculated_at' => 'datetime',
+            'finalized_at' => 'datetime',
         ];
     }
 

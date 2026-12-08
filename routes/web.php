@@ -774,7 +774,7 @@ Route::middleware([
                 'reports.grades'
             );
 
-        Route::get(
+        Route::match(['GET', 'POST'],
             '/laporan/nilai/pdf',
             [
                 ReportPdfController::class,

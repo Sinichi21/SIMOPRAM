@@ -61,13 +61,8 @@
     $showWeights = $showWeights ?? true;
     $showSignatures = $showSignatures ?? true;
 
-    $signatoryService = app(\App\Services\DocumentSignatoryService::class);
-
-    $principal = $signatoryService->configured($documentSetting, 'principal', (int) $school->id);
-
-    $responsible = $signatoryService->configured($documentSetting, 'responsible', (int) $school->id);
-
-    $responsibleCoach = data_get($documentSetting, 'responsibleCoach');
+    $principal = $signatories['principal'] ?? null;
+    $responsible = $signatories['responsible'] ?? null;
 
     $principalName = $principal['name']
         ?? data_get($documentSetting, 'principal_name')
@@ -83,15 +78,9 @@
     $principalPosition = $principal['position'] ?? 'Kepala Sekolah';
 
     $coachName = $responsible['name']
-        ?? data_get($responsibleCoach, 'name')
         ?? '........................';
 
-    $coachIdentifier = $responsible['identity']
-        ?? (
-            data_get($responsibleCoach, 'nip')
-                ? 'NTA. '.data_get($responsibleCoach, 'nip')
-                : ''
-        );
+    $coachIdentifier = $responsible['identity'] ?? '';
 
     $responsiblePosition = $responsible['position'] ?? 'Pembina Pramuka';
 
@@ -118,7 +107,7 @@
     </tr>
     <tr>
         <td>Dibuat {{ $generatedAt->format('d/m/Y H:i') }}</td>
-        <td class="align-right">Jumlah peserta {{ number_format($students->count()) }} siswa</td>
+        <td class="align-right">{{ isset($scopeLabel) ? $scopeLabel.' · ' : '' }}Jumlah peserta {{ number_format($students->count()) }} siswa</td>
     </tr>
 </table>
 

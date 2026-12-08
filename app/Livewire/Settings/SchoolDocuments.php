@@ -151,9 +151,14 @@ class SchoolDocuments extends Component
             $this->validate(['signatorySources.'.$slot => ['required', Rule::in(['user', 'manual', 'coach'])]]);
             if ($this->signatorySources[$slot] === 'coach') {
                 $this->validate(['coachSignatories.'.$slot => ['required', 'integer']]);
-                $service->resolveCoach((int) $this->coachSignatories[$slot], $this->schoolId());
-                $manual[$slot] = ['coach_id' => (int) $this->coachSignatories[$slot]];
-                $this->{$property} = null;
+                $identity = $service->resolveCoach((int) $this->coachSignatories[$slot], $this->schoolId());
+                $this->{$property} = $identity['user_id'];
+                if ($identity['user_id']) {
+                    $this->signatorySources[$slot] = 'user';
+                    $this->coachSignatories[$slot] = null;
+                } else {
+                    $manual[$slot] = ['coach_id' => (int) $this->coachSignatories[$slot]];
+                }
             }
             if ($this->signatorySources[$slot] === 'manual') {
                 $this->validate([

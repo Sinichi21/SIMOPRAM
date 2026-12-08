@@ -506,6 +506,10 @@ class Settings extends Component
                 $config,
                 $cleanWeights
             ): void {
+                AssessmentConfig::query()->lockForUpdate()->findOrFail($config->id);
+                if ($config->finalGrades()->whereNotNull('finalized_at')->exists()) {
+                    throw ValidationException::withMessages(['weights' => 'Buka kembali nilai anggota yang telah difinalisasi sebelum mengubah bobot.']);
+                }
                 $config
                     ->items()
                     ->get()->each(fn (AssessmentConfigItem $item) => $item->delete());
@@ -586,7 +590,12 @@ class Settings extends Component
                         '!=',
                         $config->id
                     )
-                    ->get()->each(fn (AssessmentConfig $other) => $other->update(['is_active' => false]));
+                    ->lockForUpdate()->get()->each(function (AssessmentConfig $other): void {
+                        if ($other->finalGrades()->whereNotNull('finalized_at')->exists()) {
+                            throw ValidationException::withMessages(['weights' => 'Buka kembali nilai anggota yang telah difinalisasi sebelum mengganti konfigurasi.']);
+                        }
+                        $other->update(['is_active' => false]);
+                    });
 
                 $config->update([
                     'is_active' => true,

@@ -1,5 +1,7 @@
 # Kontrak deployment SIMPRAM
 
+DomPDF menggunakan `shared/storage/fonts` melalui symlink `storage` pada setiap release. Jalankan provisioning yang sama pada VPS lama agar direktori mendapat grup dan default ACL runtime. Preflight memeriksa akses tulis sebelum aktivasi. Probe FastCGI loopback merender PDF menggunakan DejaVu Sans dan memeriksa akses tulis font cache serta direktori sementara. Acceptance CI menjalankan probe pada setiap release dan setelah rollback.
+
 ## Audit dan riwayat
 
 | Kategori | Bukti dan dampak |
