@@ -277,6 +277,9 @@
 
                                 <div class="text-xs text-zinc-500">
                                     {{ $student->nis }}
+                                    @if ($final?->finalized_at)
+                                        <flux:badge size="sm">Final</flux:badge>
+                                    @endif
                                 </div>
 
                             </td>
@@ -336,7 +339,7 @@
                                             data-autosave-base='@json($scores[$student->id][$item->assessment_factor_id] ?? null)'
                                             value="{{ $scores[$student->id][$item->assessment_factor_id] ?? '' }}"
                                             aria-label="{{ $item->factor->name }} ? {{ $student->name }}"
-                                            @disabled($semesterLocked || ! auth()->user()->can('assessments.scores.manage'))
+                                            @disabled($semesterLocked || $final?->finalized_at || ! auth()->user()->can('assessments.scores.manage'))
                                             type="number"
                                             min="0"
                                             max="100"
@@ -375,9 +378,11 @@
                                 <div class="font-semibold" data-autosave-grade="{{ $student->id }}">{{ $final?->letter_grade ?? '?' }}</div>
                                 <div class="text-xs text-zinc-500" data-autosave-description="{{ $student->id }}">{{ $final?->description }}</div>
                                 @can('assessments.scores.manage')
+                                    @if (! $final?->finalized_at)
                                     <div data-autosave-description-action @if (! $final?->calculated_at) hidden @endif>
                                         <flux:button size="sm" x-on:click="afterSave('editDescription', {{ $student->id }})">Edit Deskripsi</flux:button>
                                     </div>
+                                    @endif
                                     @if ($final?->manual_description !== null)
                                         <flux:text>Deskripsi khusus siswa</flux:text>
                                     @endif

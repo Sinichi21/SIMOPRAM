@@ -60,6 +60,11 @@
             <tr><td>Dikunci Pada</td><td data-type="s">{{ $selectedClosure->locked_at?->format('d/m/Y H:i:s') }}</td></tr>
             <tr><td>Snapshot Checksum</td><td data-type="s">{{ $selectedClosure->snapshot_checksum }}</td></tr>
         @endif
+        @if (isset($exportMode))
+            <tr><td>Cakupan</td><td data-type="s">{{ $scopeLabel }}</td></tr>
+            <tr><td>Waktu pengambilan data</td><td data-type="s">{{ $reportGeneratedAt->format('d/m/Y H:i:s T') }}</td></tr>
+            <tr><td>Jumlah anggota</td><td>{{ $students->count() }}</td></tr>
+        @endif
 
         <tr></tr>
 
@@ -155,7 +160,7 @@
                     @endphp
 
                     <td>
-                        {{ $score
+                        {{ $score?->score !== null
                             ? number_format(
                                 (float) $score->score,
                                 2, '.', ''

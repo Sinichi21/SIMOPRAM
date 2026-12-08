@@ -1,5 +1,6 @@
 <?php
 
+use App\Livewire\Assessments\Scores;
 use App\Livewire\Reports\Grades;
 use App\Models\AcademicYear;
 use App\Models\AssessmentConfig;
@@ -7,19 +8,28 @@ use App\Models\AssessmentFactor;
 use App\Models\Classroom;
 use App\Models\ReportVerification;
 use App\Models\School;
+use App\Models\ScoutLevel;
+use App\Models\ScoutUnit;
 use App\Models\Semester;
 use App\Models\SemesterClosure;
 use App\Models\Student;
 use App\Models\User;
+use App\Notifications\SemesterGradeNotice;
 use App\Services\AssessmentService;
 use App\Services\FilePreviewContent;
 use App\Services\GradeReportService;
+use App\Services\SemesterClosureService;
+use App\Services\StudentScoreWriter;
+use App\Support\AutosaveChanges;
 use App\Support\SchoolContext;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Spatie\Permission\Models\Permission;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 function gradeExportFixture(): array
 {
@@ -123,6 +133,187 @@ test('export-only users cannot recalculate a stale live grade', function () {
 
     Livewire::test(Grades::class)->call('exportCsv')->assertHasErrors('export');
     $this->assertDatabaseMissing('final_grades', ['student_id' => $student->id]);
+});
+
+test('scoped draft exports keep a saved zero distinct from missing scores', function () {
+    $fixture = gradeExportFixture();
+    $complete = gradeExportStudent($fixture, '00001', 'Anggota lengkap', 0);
+    $incomplete = gradeExportStudent($fixture, '00002', 'Anggota belum diisi', 70);
+    $incomplete->scores()->firstOrFail()->delete();
+    $reports = app(GradeReportService::class);
+    $year = $fixture['year']->id;
+    $semester = $fixture['semester']->id;
+
+    $draft = $reports->exportScopedData($year, $semester, 'student', [$complete->id, $incomplete->id, $complete->id], false);
+    expect($draft['students'])->toHaveCount(2)
+        ->and($draft['scores'][$complete->id]->first()->score)->toBe(0.0)
+        ->and($draft['finalGrades']->has($incomplete->id))->toBeFalse();
+
+    $classroom = $complete->enrollments()->firstOrFail()->classroom_id;
+    $final = $reports->exportScopedData($year, $semester, 'classroom', [$classroom], true);
+    expect($final['students']->pluck('id')->all())->toBe([$complete->id])
+        ->and($final['finalGrades'][$complete->id]->final_score)->toBe(0.0);
+    $this->assertDatabaseCount('final_grades', 0);
+    expect(fn () => $reports->exportScopedData($year, $semester, 'all', [], true))
+        ->toThrow(ValidationException::class);
+    expect(fn () => $reports->changeFinalization($year, $semester, 'all', []))
+        ->toThrow(ValidationException::class);
+    $this->assertDatabaseCount('final_grades', 0);
+});
+
+test('scoped finalization is idempotent and blocks writes until reopened', function () {
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota terpilih', 64);
+    $other = gradeExportStudent($fixture, '00002', 'Anggota lain', 70);
+    $assessment = app(AssessmentService::class);
+    $reports = app(GradeReportService::class);
+    $scope = [$fixture['year']->id, $fixture['semester']->id, 'student', [$student->id]];
+
+    expect($reports->changeFinalization(...$scope))->toBe(1)
+        ->and($reports->changeFinalization(...$scope))->toBe(0);
+    expect(fn () => $assessment->saveManualScore($fixture['config'], $student, $fixture['factor']->id, 99))
+        ->toThrow(ValidationException::class);
+    Livewire::test(Scores::class)->call('autosave', AutosaveChanges::scope('semester', $fixture['config']->id),
+        $student->id, [$fixture['factor']->id => ['base' => 64, 'value' => null]])
+        ->assertReturned(fn (array $result): bool => str_contains($result['error'], 'telah difinalisasi'));
+    $automatic = app(StudentScoreWriter::class)->writeAutomatic(
+        $fixture['config']->id, $student->id, $fixture['factor']->id, 99, StudentScoreWriter::SOURCE_ATTENDANCE,
+    );
+    expect($automatic['written'])->toBeFalse();
+    expect($student->scores()->firstOrFail()->score)->toBe(64.0);
+    Livewire::withQueryParams(['workspace' => 1])->test(Scores::class)
+        ->call('workspaceSave', AutosaveChanges::scope('semester', $fixture['config']->id), [
+            ['id' => $student->id, 'changes' => [$fixture['factor']->id => ['base' => 64, 'value' => 99]]],
+            ['id' => $other->id, 'changes' => [$fixture['factor']->id => ['base' => 70, 'value' => 99]]],
+        ])->assertReturned(fn (array $results): bool => isset($results[$student->id]['error'], $results[$other->id]['savedAt']));
+    expect($other->scores()->firstOrFail()->score)->toBe(99.0)
+        ->and(app(SemesterClosureService::class)->isLocked($fixture['year']->id, $fixture['semester']->id))->toBeFalse();
+    expect($reports->changeFinalization(...[...$scope, 'Koreksi nilai praktik']))->toBe(1);
+    $assessment->saveManualScore($fixture['config'], $student, $fixture['factor']->id, 99);
+    expect($student->scores()->firstOrFail()->score)->toBe(99.0);
+});
+
+test('scoped roster uses the assessment year and historical scout placements', function () {
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota lama', 64);
+    $other = gradeExportStudent($fixture, '00002', 'Anggota lain', 70);
+    $student->update(['status' => 'inactive']);
+    $level = ScoutLevel::query()->create(['code' => 'scope-test', 'name' => 'Uji golongan']);
+    $unit = ScoutUnit::query()->create([
+        'scout_level_id' => $level->id, 'academic_year_id' => $fixture['year']->id,
+        'name' => 'Barung uji', 'unit_type' => 'barung', 'is_active' => false,
+    ]);
+    $student->scoutLevelHistories()->create([
+        'scout_level_id' => $level->id, 'academic_year_id' => $fixture['year']->id,
+        'started_at' => $fixture['semester']->start_date, 'ended_at' => $fixture['semester']->end_date, 'is_active' => false,
+    ]);
+    $unit->memberships()->create([
+        'student_id' => $student->id, 'joined_at' => $fixture['semester']->start_date,
+        'left_at' => $fixture['semester']->end_date,
+    ]);
+    $unit->memberships()->create(['student_id' => $other->id, 'joined_at' => $fixture['semester']->end_date->copy()->addDay()]);
+
+    $reports = app(GradeReportService::class);
+    $year = $fixture['year']->id;
+    $semester = $fixture['semester']->id;
+    foreach (['level' => [$level->id], 'unit' => [$unit->id], 'grade' => [1]] as $scope => $ids) {
+        $result = $reports->scopedData($year, $semester, $scope, $ids)['students']->pluck('id')->all();
+        expect($result)->toContain($student->id);
+        expect(in_array($other->id, $result, true))->toBe($scope === 'grade');
+    }
+    $classrooms = [$student->enrollments()->firstOrFail()->classroom_id, $other->enrollments()->firstOrFail()->classroom_id];
+    expect($reports->scopedData($year, $semester, 'classroom', $classrooms)['students'])->toHaveCount(2);
+});
+
+test('monitoring and scoped downloads share the selected period roster', function () {
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00123', 'Anggota terpilih', 0);
+    $other = gradeExportStudent($fixture, '00124', 'Anggota tanpa nilai', 70);
+    $other->scores()->firstOrFail()->delete();
+    $classroom = $student->enrollments()->firstOrFail()->classroom_id;
+
+    $component = Livewire::test(Grades::class)
+        ->set('showMonitoring', true)->assertSee('1 belum diisi')
+        ->set('monitorDetail', $classroom)->assertSee('Anggota terpilih')
+        ->set('showMonitoring', false)
+        ->set('showScopedExport', true)
+        ->set('exportScopeType', 'student')->set('exportSelection', [(string) $student->id])
+        ->assertSee('1 dari 1 anggota memiliki nilai lengkap.')
+        ->call('exportExcel', true)->assertHasNoErrors();
+
+    $download = $component->effects['download'];
+    $table = app(FilePreviewContent::class)->content(base64_decode($download['content']), $download['name']);
+    expect(collect($table['rows'])->flatten()->all())->toContain('Anggota terpilih', 'DRAF / SEMENTARA')
+        ->not->toContain('Anggota tanpa nilai');
+});
+
+test('a scoped final PDF keeps its archived scores after reopening', function () {
+    Storage::fake('local');
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota final', 64);
+    $scope = [$fixture['year']->id, $fixture['semester']->id, 'student', [$student->id]];
+    $params = [
+        'academic_year_id' => $fixture['year']->id, 'semester_id' => $fixture['semester']->id,
+        'scope' => 'student', 'selection' => [$student->id], 'mode' => 'final', 'download' => 1,
+    ];
+    $url = route('reports.grades.pdf', ['issue' => 1]);
+
+    $this->post($url, $params)->assertUnprocessable();
+    $this->get(route('reports.grades.pdf', array_replace($params, ['mode' => 'draft'])))
+        ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    $this->assertDatabaseCount('report_verifications', 0);
+
+    app(GradeReportService::class)->changeFinalization(...$scope);
+    $this->post($url, $params)->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    $document = ReportVerification::query()->firstOrFail();
+    $archive = Storage::disk('local')->get($document->file_path);
+
+    app(GradeReportService::class)->changeFinalization(...[...$scope, 'Koreksi nilai']);
+    app(AssessmentService::class)->saveManualScore($fixture['config'], $student, $fixture['factor']->id, 90);
+    expect((float) $document->fresh()->metadata['grade_snapshot']['members'][0]['final_score'])->toBe(64.0)
+        ->and(Storage::disk('local')->get($document->file_path))->toBe($archive);
+});
+
+test('scoped selection excludes foreign members and reopen requires closure permission', function () {
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota lokal', 64);
+    $foreign = Student::factory()->create(['school_id' => School::factory()->create()->id]);
+    $reports = app(GradeReportService::class);
+    $year = $fixture['year']->id;
+    $semester = $fixture['semester']->id;
+    expect($reports->scopedData($year, $semester, 'student', [$student->id, $foreign->id])['students']->pluck('id')->all())
+        ->toBe([$student->id]);
+
+    $user = User::factory()->create(['system_role' => 'user']);
+    setPermissionsTeamId($fixture['school']->id);
+    $user->givePermissionTo(Permission::findOrCreate('assessments.finalize', 'web'));
+    $this->actingAs($user);
+    expect($reports->changeFinalization($year, $semester, 'student', [$student->id]))->toBe(1);
+    expect(fn () => $reports->changeFinalization($year, $semester, 'student', [$student->id], 'Koreksi nilai'))
+        ->toThrow(HttpException::class);
+});
+
+test('semester finalization notifies only score editors in the selected scope', function () {
+    Notification::fake();
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota terpilih', 64);
+    $other = gradeExportStudent($fixture, '00002', 'Anggota lain', 70);
+    $editor = User::factory()->create(['is_active' => true]);
+    $otherEditor = User::factory()->create(['is_active' => true]);
+    setPermissionsTeamId($fixture['school']->id);
+    foreach ([$editor, $otherEditor] as $user) {
+        $user->schoolMemberships()->create(['school_id' => $fixture['school']->id, 'is_active' => true]);
+        $user->givePermissionTo(Permission::findOrCreate('assessments.scores.view', 'web'));
+    }
+    $student->scores()->firstOrFail()->update(['entered_by' => $editor->id]);
+    $other->scores()->firstOrFail()->update(['entered_by' => $otherEditor->id]);
+
+    app(GradeReportService::class)->changeFinalization(
+        $fixture['year']->id, $fixture['semester']->id, 'student', [$student->id],
+    );
+
+    Notification::assertSentTo($editor, SemesterGradeNotice::class);
+    Notification::assertNotSentTo($otherEditor, SemesterGradeNotice::class);
 });
 
 test('locked snapshots export their frozen values without recalculating live grades', function () {

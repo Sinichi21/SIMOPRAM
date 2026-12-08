@@ -8,13 +8,186 @@ use App\Models\FinalGrade;
 use App\Models\SemesterClosure;
 use App\Models\Student;
 use App\Models\StudentScore;
+use App\Models\User;
+use App\Notifications\SemesterGradeNotice;
 use App\Support\SchoolContext;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Validation\ValidationException;
 
 class GradeReportService
 {
+    public function scopedData(int $academicYearId, int $semesterId, string $scope, array $selection, ?int $classroomId = null, string $search = ''): array
+    {
+        abort_unless(app(SchoolContext::class)->id(), 409, 'Pilih sekolah aktif terlebih dahulu.');
+        validator(['scope' => $scope, 'selection' => $selection], [
+            'scope' => 'in:all,level,grade,classroom,unit,student',
+            'selection' => 'array|max:1000',
+            'selection.*' => 'integer|min:1',
+        ])->validate();
+
+        $data = $this->liveData($academicYearId, $semesterId, $classroomId, $search, $scope, $selection);
+        $config = $data['selectedConfig'];
+        if (! $config) {
+            throw ValidationException::withMessages(['export' => 'Konfigurasi penilaian aktif tidak ditemukan.']);
+        }
+
+        $required = $config->items->pluck('assessment_factor_id');
+        $data['completeness'] = $data['students']->mapWithKeys(function (Student $student) use ($data, $required): array {
+            $scores = $data['scores']->get($student->id, collect());
+            $missing = $required->filter(fn ($factorId): bool => $scores->get($factorId)?->score === null);
+
+            return [$student->id => [
+                'complete' => $required->isNotEmpty() && $missing->isEmpty(),
+                'started' => $missing->count() < $required->count(),
+                'finalized' => $data['finalGrades']->get($student->id)?->finalized_at !== null,
+                'missing' => $missing->values(),
+            ]];
+        });
+        $data['finalGrades'] = $data['finalGrades']->filter(
+            fn (FinalGrade $grade): bool => $data['completeness']->get($grade->student_id)['complete']
+        );
+
+        return $data;
+    }
+
+    public function exportScopedData(int $academicYearId, int $semesterId, string $scope, array $selection, bool $final, ?int $classroomId = null, string $search = ''): array
+    {
+        return DB::transaction(function () use ($academicYearId, $semesterId, $scope, $selection, $final, $classroomId, $search): array {
+            $this->lockPeriodConfig($academicYearId, $semesterId);
+            app(SemesterClosureService::class)->assertOpen($academicYearId, $semesterId);
+            $data = $this->scopedData($academicYearId, $semesterId, $scope, $selection, $classroomId, $search);
+            if ($data['students']->isEmpty()) {
+                throw ValidationException::withMessages(['export' => 'Tidak ada anggota dalam cakupan terpilih.']);
+            }
+            if ($final && $data['completeness']->contains('complete', false)) {
+                throw ValidationException::withMessages(['export' => 'Komponen wajib dalam cakupan terpilih belum lengkap.']);
+            }
+            $assessment = app(AssessmentService::class);
+            if ($final && ! $this->scopedAttendanceIsCurrent($data)) {
+                throw ValidationException::withMessages(['export' => 'Sinkronkan nilai kehadiran anggota terpilih sebelum mengekspor hasil final.']);
+            }
+            $gradeScales = $assessment->activeGradeScales();
+            $data['finalGrades'] = $data['students']
+                ->filter(fn (Student $student): bool => $data['completeness'][$student->id]['complete'])
+                ->mapWithKeys(fn (Student $student): array => [
+                    $student->id => $data['finalGrades']->get($student->id)?->finalized_at
+                        ? $data['finalGrades']->get($student->id)
+                        : $assessment->summarizeStoredScores(
+                            $data['selectedConfig'], $student, $data['scores']->get($student->id, collect()),
+                            $data['finalGrades']->get($student->id)?->manual_description,
+                            $gradeScales,
+                        ),
+                ]);
+            $data['exportMode'] = $final ? 'final' : 'draft';
+            $data['capturedAt'] = now();
+            $data['scopeLabel'] = match ($scope) {
+                'level' => 'Golongan',
+                'grade' => 'Tingkatan kelas',
+                'classroom' => 'Rombongan belajar',
+                'unit' => 'Barung atau regu',
+                'student' => 'Anggota terpilih',
+                default => 'Seluruh anggota',
+            };
+
+            return $data;
+        }, 3);
+    }
+
+    public function scopedAttendanceIsCurrent(array $data): bool
+    {
+        return ! app(AssessmentService::class)->attendanceSyncStatus(
+            $data['selectedConfig'], selectedStudents: $data['students']->pluck('id'),
+        )['is_stale'];
+    }
+
+    public function changeFinalization(int $academicYearId, int $semesterId, string $scope, array $selection, ?string $reopenReason = null): int
+    {
+        $permissions = $reopenReason === null ? ['assessments.finalize', 'semester_closures.manage'] : ['semester_closures.manage'];
+        abort_unless(auth()->user()?->canAny($permissions) && app(SchoolContext::class)->id(), 403);
+        if ($reopenReason !== null) {
+            $reopenReason = trim($reopenReason);
+            validator(['reopenReason' => $reopenReason], ['reopenReason' => 'required|string|max:2000'])->validate();
+        }
+
+        return DB::transaction(function () use ($academicYearId, $semesterId, $scope, $selection, $reopenReason): int {
+            $config = $this->lockPeriodConfig($academicYearId, $semesterId);
+            app(SemesterClosureService::class)->assertOpen($academicYearId, $semesterId);
+            $data = $this->scopedData($academicYearId, $semesterId, $scope, $selection);
+            if ($data['students']->isEmpty()) {
+                throw ValidationException::withMessages(['export' => 'Tidak ada anggota dalam cakupan terpilih.']);
+            }
+            if ($reopenReason === null && $data['selectedConfig']->items->isEmpty()) {
+                throw ValidationException::withMessages(['export' => 'Konfigurasi penilaian belum memiliki komponen.']);
+            }
+            $students = $data['students']->filter(function (Student $student) use ($data, $reopenReason): bool {
+                $isFinalized = $data['finalGrades']->get($student->id)?->finalized_at !== null;
+
+                return $reopenReason === null ? ! $isFinalized : $isFinalized;
+            });
+            $assessment = app(AssessmentService::class);
+            $audit = app(AssessmentAuditService::class);
+            foreach ($students as $student) {
+                if ($reopenReason === null) {
+                    $grade = $assessment->calculateFinalGrade($config, $student);
+                    $grade->forceFill(['finalized_at' => now(), 'finalized_by' => auth()->id()])->save();
+                    $audit->record('semester_grade_finalized', $grade, 'Nilai '.$student->name.' difinalisasi.',
+                        newValues: $grade->only(['finalized_at', 'finalized_by']), module: 'semester_closure');
+                } else {
+                    $grade = $data['finalGrades']->get($student->id);
+                    $previous = $grade->only(['finalized_at', 'finalized_by']);
+                    $grade->forceFill(['finalized_at' => null, 'finalized_by' => null, 'calculated_at' => null])->save();
+                    $audit->record('semester_grade_reopened', $grade, $reopenReason, oldValues: $previous, module: 'semester_closure');
+                }
+            }
+            $this->notifyScoreEditors($data, $students->modelKeys(), $reopenReason !== null);
+
+            return $students->count();
+        }, 3);
+    }
+
+    private function notifyScoreEditors(array $data, array $studentIds, bool $reopened): void
+    {
+        $config = $data['selectedConfig'];
+        $editorIds = $data['scores']->only($studentIds)->flatten(1)->pluck('entered_by')
+            ->filter(fn (?int $userId): bool => $userId !== null && $userId !== auth()->id())->unique()->all();
+        if ($editorIds === []) {
+            return;
+        }
+
+        $editors = User::query()->whereKey($editorIds)->where('is_active', true)
+            ->whereHas('schoolMemberships', fn ($query) => $query->where('school_id', $config->school_id)
+                ->where('is_active', true)->whereNull('left_at'))->get();
+        Notification::send($editors, new SemesterGradeNotice(
+            $config->school_id, $config->academicYear->name.' '.$config->semester->name, $reopened,
+        ));
+    }
+
+    private function lockPeriodConfig(int $academicYearId, int $semesterId): AssessmentConfig
+    {
+        abort_unless(app(SchoolContext::class)->id(), 409);
+
+        return AssessmentConfig::query()->where('academic_year_id', $academicYearId)
+            ->where('semester_id', $semesterId)->where('is_active', true)->lockForUpdate()->first()
+            ?? throw ValidationException::withMessages(['export' => 'Konfigurasi penilaian aktif tidak ditemukan.']);
+    }
+
+    public function recordScopedExport(array $data, string $format, string $scope, array $selection, ?int $verificationId = null): void
+    {
+        $config = $data['selectedConfig'];
+        app(AssessmentAuditService::class)->record('semester_grades_exported', $config, 'Rekap nilai '.strtoupper($format), newValues: [
+            'academic_year' => $config->academicYear?->name,
+            'semester' => $config->semester?->name,
+            'scope' => $scope,
+            'selection' => array_values(array_unique($selection)),
+            'member_count' => $data['students']->count(),
+            'mode' => $data['exportMode'],
+            'format' => $format,
+            'report_verification_id' => $verificationId,
+        ], module: 'grade_export');
+    }
+
     public function exportData(?int $academicYearId, ?int $semesterId, ?int $classroomId = null, string $search = '', ?int $closureId = null): array
     {
         abort_unless(app(SchoolContext::class)->id(), 409, 'Pilih sekolah aktif terlebih dahulu.');
@@ -289,7 +462,9 @@ class GradeReportService
         int $academicYearId,
         int $semesterId,
         ?int $classroomId,
-        string $search
+        string $search,
+        ?string $scope = null,
+        array $selection = [],
     ): array {
         $config =
             AssessmentConfig::query()
@@ -340,15 +515,27 @@ class GradeReportService
                             );
                     },
                 ])
-                ->where(
-                    'status',
-                    'active'
-                )
+                ->when($scope !== null, fn ($query) => $query->with([
+                    'scoutLevelHistories' => fn ($history) => $history->where('academic_year_id', $academicYearId)->orderByDesc('id'),
+                ]))
+                ->when($scope === null, fn ($query) => $query->where('status', 'active'))
+                ->when($scope === 'student', fn ($query) => $query->whereKey($selection))
+                ->when($scope === 'level', fn ($query) => $query->whereHas('scoutLevelHistories', fn ($history) => $history
+                    ->where('academic_year_id', $academicYearId)->whereIn('scout_level_id', $selection)
+                    ->where(fn ($dates) => $dates->whereNull('started_at')->orWhere('started_at', '<=', $config->semester->end_date))
+                    ->where(fn ($dates) => $dates->whereNull('ended_at')->orWhere('ended_at', '>=', $config->semester->start_date))))
+                ->when($scope === 'unit', fn ($query) => $query->whereHas('scoutUnitMembers', fn ($membership) => $membership
+                    ->whereIn('scout_unit_id', $selection)
+                    ->whereHas('scoutUnit', fn ($unit) => $unit->where('academic_year_id', $academicYearId))
+                    ->where(fn ($dates) => $dates->whereNull('joined_at')->orWhere('joined_at', '<=', $config->semester->end_date))
+                    ->where(fn ($dates) => $dates->whereNull('left_at')->orWhere('left_at', '>=', $config->semester->start_date))))
                 ->whereHas(
                     'enrollments',
                     function ($query) use (
                         $config,
-                        $classroomId
+                        $classroomId,
+                        $scope,
+                        $selection,
                     ): void {
                         $query->where(
                             'academic_year_id',
@@ -361,6 +548,12 @@ class GradeReportService
                                 'classroom_id',
                                 $classroomId
                             );
+                        }
+                        $query->when($scope === 'classroom', fn ($enrollment) => $enrollment->whereIn('classroom_id', $selection))
+                            ->when($scope === 'grade', fn ($enrollment) => $enrollment->whereHas('classroom', fn ($class) => $class->whereIn('grade', $selection)));
+                        if ($scope !== null) {
+                            $query->where(fn ($dates) => $dates->whereNull('enrolled_at')->orWhere('enrolled_at', '<=', $config->semester->end_date))
+                                ->where(fn ($dates) => $dates->whereNull('completed_at')->orWhere('completed_at', '>=', $config->semester->start_date));
                         }
                     }
                 )

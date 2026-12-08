@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\AssessmentConfig;
+use App\Models\FinalGrade;
 use App\Models\StudentScore;
 use App\Support\SchoolContext;
 use Illuminate\Support\Facades\DB;
@@ -55,6 +57,7 @@ class StudentScoreWriter
                 $enteredBy,
                 $notes
             ): StudentScore {
+                $this->assertMemberOpen($assessmentConfigId, $studentId);
                 $studentScore =
                     $this->findCanonicalForUpdate(
                         $assessmentConfigId,
@@ -155,6 +158,7 @@ class StudentScoreWriter
                 $notes,
                 $attendanceFingerprint,
             ): array {
+                $finalized = $this->lockMemberGrade($assessmentConfigId, $studentId)?->finalized_at !== null;
                 $studentScore =
                     $this->findCanonicalForUpdate(
                         $assessmentConfigId,
@@ -168,18 +172,13 @@ class StudentScoreWriter
                 |--------------------------------------------------------------------------
                 */
 
-                if (
-                    $studentScore
-                    &&
-                    $studentScore->source
-                        === self::SOURCE_MANUAL
-                ) {
+                if ($finalized || $studentScore?->source === self::SOURCE_MANUAL) {
                     return [
                         'score' => $studentScore,
 
                         'written' => false,
 
-                        'skipped_manual' => true,
+                        'skipped_manual' => $studentScore?->source === self::SOURCE_MANUAL,
 
                         'created' => false,
                     ];
@@ -276,6 +275,9 @@ class StudentScoreWriter
                 $assessmentFactorId,
                 $source
             ): bool {
+                if ($this->lockMemberGrade($assessmentConfigId, $studentId)?->finalized_at !== null) {
+                    return false;
+                }
                 $studentScore =
                     $this->findCanonicalForUpdate(
                         $assessmentConfigId,
@@ -330,6 +332,7 @@ class StudentScoreWriter
                 $studentId,
                 $assessmentFactorId
             ): bool {
+                $this->assertMemberOpen($assessmentConfigId, $studentId);
                 $studentScore =
                     $this->findCanonicalForUpdate(
                         $assessmentConfigId,
@@ -390,6 +393,22 @@ class StudentScoreWriter
     | Canonical Row Lock
     |--------------------------------------------------------------------------
     */
+
+    public function lockMemberGrade(int $assessmentConfigId, int $studentId): ?FinalGrade
+    {
+        $this->assertSchoolContext();
+        AssessmentConfig::query()->lockForUpdate()->findOrFail($assessmentConfigId);
+
+        return FinalGrade::query()->where('assessment_config_id', $assessmentConfigId)
+            ->where('student_id', $studentId)->lockForUpdate()->first();
+    }
+
+    public function assertMemberOpen(int $assessmentConfigId, int $studentId): void
+    {
+        if ($this->lockMemberGrade($assessmentConfigId, $studentId)?->finalized_at !== null) {
+            throw ValidationException::withMessages(['scores' => 'Nilai anggota telah difinalisasi. Buka kembali nilai sebelum melakukan perubahan.']);
+        }
+    }
 
     protected function findCanonicalForUpdate(
         int $assessmentConfigId,

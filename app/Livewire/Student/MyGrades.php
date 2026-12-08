@@ -244,6 +244,9 @@ class MyGrades extends Component
         ]->get(
             $studentRow->id
         );
+        if (! $data['isOfficialSnapshot'] && $finalGrade?->finalized_at) {
+            $finalGrade = null;
+        }
 
         return view(
             'livewire.student.my-grades',

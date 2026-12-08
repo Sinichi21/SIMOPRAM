@@ -175,16 +175,28 @@ class ReportPdfController extends Controller
             'hide_weights' => ['sometimes', 'boolean'],
             'hide_signatures' => ['sometimes', 'boolean'],
             'issue' => ['sometimes', 'boolean'],
+            'mode' => ['nullable', 'in:draft,final'],
+            'scope' => ['nullable', 'in:all,level,grade,classroom,unit,student'],
+            'selection' => ['nullable', 'array', 'max:1000'],
+            'selection.*' => ['integer', 'min:1'],
         ]);
         $paper = $request->input('paper') ?? 'a4';
         $issue = $request->boolean('issue');
+        $mode = $request->input('mode');
+        abort_if($issue && $mode === 'draft', 422, 'Dokumen sementara tidak dapat diterbitkan.');
+        abort_if($issue && $mode === 'final' && ! $request->isMethod('POST'), 405);
         try {
-            $data = $gradeReportService->exportData(
+            $data = $mode ? $gradeReportService->exportScopedData(
+                (int) $academicYear->id, (int) $semester->id, $request->input('scope') ?? 'all',
+                $request->input('selection') ?? [], $mode === 'final', $classroom?->id, (string) $request->input('search', ''),
+            ) : $gradeReportService->exportData(
                 (int) $academicYear->id, (int) $semester->id, $classroom?->id, (string) $request->input('search', ''), $closureId,
             );
         } catch (ValidationException $exception) {
             abort(422, $exception->validator->errors()->first());
         }
+        abort_if($issue && $mode === 'final' && $data['completeness']->contains('finalized', false),
+            422, 'Finalisasi nilai seluruh anggota terpilih sebelum menerbitkan PDF resmi.');
 
         $request->attributes->set('file-preview.title', 'Rekap Nilai Semester');
         $request->attributes->set('file-preview.permission', 'reports.export');
@@ -193,6 +205,8 @@ class ReportPdfController extends Controller
             'Tahun ajaran' => $academicYear->name,
             'Semester' => $semester->name,
             'Kelas' => $classroom?->name ?? 'Semua kelas',
+            'Cakupan' => $data['scopeLabel'] ?? null,
+            'Jumlah anggota' => $data['students']->count(),
             'Pencarian' => $request->input('search'),
             'Kertas' => strtoupper($paper).' landscape',
             'Sumber data' => $data['isOfficialSnapshot'] ? 'Snapshot Resmi v'.$data['selectedClosure']->version : 'Data Berjalan',
@@ -257,6 +271,19 @@ class ReportPdfController extends Controller
                 ],
             ])->save();
         } elseif ($issue) {
+            $gradeSnapshot = $mode === 'final' ? [
+                'factors' => $data['selectedConfig']->items->map(fn ($item): array => [
+                    'id' => $item->assessment_factor_id, 'name' => $item->factor?->name, 'weight' => $item->weight,
+                ])->values()->all(),
+                'members' => $data['students']->map(fn (Student $student): array => [
+                    'id' => $student->id,
+                    'name' => $student->name,
+                    'nis' => $student->nis,
+                    'classroom' => $student->enrollments->first()?->classroom?->name,
+                    'scores' => $data['scores']->get($student->id, collect())->map->score->all(),
+                    ...$data['finalGrades']->get($student->id)->only(['final_score', 'letter_grade', 'description', 'finalized_at']),
+                ])->values()->all(),
+            ] : null;
             $verification = $reportVerificationService->issueReportDocument(
                 schoolId: (int) $school->id,
                 documentType: 'grades',
@@ -267,12 +294,17 @@ class ReportPdfController extends Controller
                     'classroom_id' => $classroom?->id,
                     'data' => $data,
                 ]),
-                title: 'Rekap Nilai Ekstrakurikuler Pramuka (Data Berjalan)',
+                title: $mode === 'final' ? 'Rekap Nilai Final Ekstrakurikuler Pramuka' : 'Rekap Nilai Ekstrakurikuler Pramuka (Data Berjalan)',
                 metadata: [
-                    'report_source' => 'live',
+                    'report_source' => $mode === 'final' ? 'scoped_final' : 'live',
                     'academic_year' => $academicYear->name,
                     'semester' => $semester->name,
                     'classroom' => $classroom?->name ?: 'Semua Kelas',
+                    ...($mode === 'final' ? [
+                        'scope' => $data['scopeLabel'],
+                        'member_count' => $data['students']->count(),
+                        'grade_snapshot' => $gradeSnapshot,
+                    ] : []),
                 ],
                 sourceType: Semester::class,
                 sourceId: (int) $semester->id,
@@ -301,12 +333,16 @@ class ReportPdfController extends Controller
 
                     'reportGeneratedAt' => $verification
                         ?->issued_at
-                        ?? now(),
+                        ?? $data['capturedAt'] ?? now(),
 
                     'reportSourceLabel' => $reportSource
                             === 'snapshot'
                                 ? 'Snapshot Resmi'
-                                : 'Data Berjalan',
+                                : match ($mode) {
+                                    'draft' => 'DRAF / SEMENTARA',
+                                    'final' => 'FINAL',
+                                    default => 'Data Berjalan',
+                                },
 
                     'paper' => $paper,
                     'showNis' => ! $request->boolean('hide_nis'),
@@ -348,10 +384,11 @@ class ReportPdfController extends Controller
             );
 
         $filename =
-            'rekap-nilai-'
+            ($mode === 'draft' ? 'nilai-sementara-' : ($mode === 'final' ? 'nilai-final-' : 'rekap-nilai-'))
             .Str::slug(
                 $school->name
             )
+            .($mode ? '-'.Str::slug($academicYear->name).'-'.Str::slug($semester->name) : '')
             .$versionSuffix
             .'-'
             .$filenameTimestamp
@@ -396,6 +433,12 @@ class ReportPdfController extends Controller
             }
 
             throw $exception;
+        }
+
+        if ($mode) {
+            $gradeReportService->recordScopedExport(
+                $data, 'pdf', $request->input('scope') ?? 'all', $request->input('selection') ?? [], $verification?->id,
+            );
         }
 
         return response(

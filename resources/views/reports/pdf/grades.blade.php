@@ -118,7 +118,7 @@
     </tr>
     <tr>
         <td>Dibuat {{ $generatedAt->format('d/m/Y H:i') }}</td>
-        <td class="align-right">Jumlah peserta {{ number_format($students->count()) }} siswa</td>
+        <td class="align-right">{{ isset($scopeLabel) ? $scopeLabel.' · ' : '' }}Jumlah peserta {{ number_format($students->count()) }} siswa</td>
     </tr>
 </table>
 

@@ -10,6 +10,7 @@ use App\Models\Student;
 use App\Models\StudentScore;
 use App\Support\SchoolContext;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -180,6 +181,20 @@ class AssessmentService
         float $score,
         ?string $notes = null
     ): StudentScore {
+        return DB::transaction(function () use ($config, $student, $factorId, $score, $notes): StudentScore {
+            app(StudentScoreWriter::class)->assertMemberOpen($config->id, $student->id);
+
+            return $this->saveOpenManualScore($config, $student, $factorId, $score, $notes);
+        }, 3);
+    }
+
+    private function saveOpenManualScore(
+        AssessmentConfig $config,
+        Student $student,
+        int $factorId,
+        float $score,
+        ?string $notes
+    ): StudentScore {
         if (StudentScore::query()
             ->where('assessment_config_id', $config->id)
             ->where('student_id', $student->id)
@@ -273,6 +288,15 @@ class AssessmentService
         AssessmentConfig $config,
         Student $student
     ): FinalGrade {
+        return DB::transaction(function () use ($config, $student): FinalGrade {
+            $grade = app(StudentScoreWriter::class)->lockMemberGrade($config->id, $student->id);
+
+            return $grade?->finalized_at ? $grade : $this->recalculateGrade($config, $student);
+        }, 3);
+    }
+
+    private function recalculateGrade(AssessmentConfig $config, Student $student): FinalGrade
+    {
         $config->loadMissing(
             'items.factor'
         );
@@ -297,6 +321,26 @@ class AssessmentService
                     'assessment_factor_id'
                 );
 
+        $summary = $this->summarizeStoredScores($config, $student, $scores);
+
+        return DB::transaction(
+            fn () => FinalGrade::query()->updateOrCreate(
+                ['assessment_config_id' => $config->id, 'student_id' => $student->id],
+                [
+                    'final_score' => $summary->final_score,
+                    'letter_grade' => $summary->letter_grade,
+                    'description' => $summary->description,
+                    'attendance_source_version' => app(AttendanceWeightService::class)->version(),
+                    'assessment_config_signature' => $this->configurationSignature($config),
+                    'calculated_at' => now(),
+                    'calculated_by' => auth()->id(),
+                ],
+            )
+        );
+    }
+
+    public function summarizeStoredScores(AssessmentConfig $config, Student $student, Collection $scores, ?string $manualDescription = null, ?Collection $gradeScales = null): FinalGrade
+    {
         $finalScore = 0.0;
 
         foreach ($config->items as $item) {
@@ -307,7 +351,7 @@ class AssessmentService
                         ->assessment_factor_id
                 );
 
-            if (! $score) {
+            if ($score?->score === null) {
                 throw ValidationException::withMessages([
                     'scores' => 'Nilai '
                         .$item->factor->name
@@ -334,46 +378,20 @@ class AssessmentService
                 2
             );
 
-        $grade =
-            $this->resolveGrade(
-                $finalScore,
-                $student->scoutLevelHistories()->where('academic_year_id', $config->academic_year_id)
-                    ->where('is_active', true)->latest('id')->value('scout_level_id')
-            );
+        $scoutLevelId = $student->relationLoaded('scoutLevelHistories')
+            ? $student->scoutLevelHistories->firstWhere('is_active', true)?->scout_level_id
+            : $student->scoutLevelHistories()->where('academic_year_id', $config->academic_year_id)
+                ->where('is_active', true)->latest('id')->value('scout_level_id');
+        $grade = $gradeScales === null
+            ? $this->resolveGrade($finalScore, $scoutLevelId)
+            : $this->gradeFromScale($finalScore, $gradeScales->get($scoutLevelId ?? 0) ?? $gradeScales->get(0));
 
-        return DB::transaction(
-            fn () => FinalGrade::query()
-                ->updateOrCreate(
-                    [
-                        'assessment_config_id' => $config->id,
-
-                        'student_id' => $student->id,
-                    ],
-                    [
-                        'final_score' => $finalScore,
-
-                        'letter_grade' => $grade[
-                                'letter_grade'
-                            ] ?? null,
-
-                        'description' => $grade[
-                                'description'
-                            ] ?? null,
-
-                        'attendance_source_version' => app(
-                            AttendanceWeightService::class
-                        )->version(),
-
-                        'assessment_config_signature' => $this->configurationSignature(
-                            $config
-                        ),
-
-                        'calculated_at' => now(),
-
-                        'calculated_by' => auth()->id(),
-                    ]
-                )
-        );
+        return new FinalGrade([
+            'final_score' => $finalScore,
+            'letter_grade' => $grade['letter_grade'] ?? null,
+            'description' => $grade['description'] ?? null,
+            'manual_description' => $manualDescription,
+        ]);
     }
 
     protected function resolveGrade(
@@ -401,6 +419,18 @@ class AssessmentService
                 ->latest('id')
                 ->first();
 
+        return $this->gradeFromScale($score, $config);
+    }
+
+    public function activeGradeScales(): Collection
+    {
+        return GradeScaleConfig::query()->where('is_active', true)->with('scales')->latest('id')->get()
+            ->unique(fn (GradeScaleConfig $config): int => $config->scout_level_id ?? 0)
+            ->keyBy(fn (GradeScaleConfig $config): int => $config->scout_level_id ?? 0);
+    }
+
+    private function gradeFromScale(float $score, ?GradeScaleConfig $config): array
+    {
         if (! $config) {
             return [
                 'letter_grade' => null,
@@ -494,6 +524,7 @@ class AssessmentService
     public function attendanceSyncStatus(
         AssessmentConfig $config,
         bool $includeStudents = false,
+        ?Collection $selectedStudents = null,
     ): array {
         $config->loadMissing([
             'items.factor',
@@ -534,7 +565,7 @@ class AssessmentService
         }
 
         $studentIds =
-            Student::query()
+            ($selectedStudents ?? Student::query()
                 ->where(
                     'status',
                     'active'
@@ -547,9 +578,8 @@ class AssessmentService
                             ->academic_year_id
                     )
                 )
-                ->pluck(
-                    'id'
-                );
+                ->pluck('id'))
+                ->diff($config->finalGrades()->whereNotNull('finalized_at')->pluck('student_id'));
 
         $version =
             app(
@@ -821,6 +851,10 @@ class AssessmentService
 
                 $missingFinalCount++;
 
+                continue;
+            }
+
+            if ($finalGrade->finalized_at) {
                 continue;
             }
 
@@ -1136,6 +1170,7 @@ class AssessmentService
     ): int {
         $query =
             FinalGrade::query()
+                ->whereNull('finalized_at')
                 ->where(
                     'assessment_config_id',
                     $config->id
