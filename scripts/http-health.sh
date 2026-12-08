@@ -22,14 +22,39 @@ fi
 request() {
   local url="$1" output="$2" status
   shift 2
-  status="$(curl --silent --show-error --max-time 20 --noproxy '*' \
+  if ! status="$(curl --silent --show-error --max-time 20 --noproxy '*' \
     --header 'Cache-Control: no-cache' --dump-header "$temporary/headers" \
-    --output "$output" --write-out '%{http_code}' "$@" "$url")"
-  [[ "$status" == 200 ]] || { echo "HTTP $status for $url" >&2; return 1; }
+    --output "$output" --write-out '%{http_code}' "$@" "$url")"; then
+    echo "HTTP request failed for $url (expected status 200, received ${status:-none})." >&2
+    return 1
+  fi
+  [[ "$status" == 200 ]] || { echo "Expected HTTP 200, received $status for $url." >&2; return 1; }
 }
 
+if [[ "$mode" == runtime ]]; then
+  echo "[$release] Check PDF runtime HTTP status (expected 200)"
+fi
 request "$internal_origin/_deploy/runtime" "$temporary/runtime" -H "Host: $host" -H "X-Simopram-Release: $selector"
-[[ "$(cat "$temporary/runtime")" == "$release" ]] || { echo 'PHP-FPM served the wrong release' >&2; exit 1; }
+runtime_release="$(cat "$temporary/runtime")"
+if [[ "$mode" == runtime ]]; then
+  echo "[$release] Check PDF runtime response header (expected rendered)"
+  pdf_header="$(awk 'tolower($0) ~ /^x-simopram-pdf:/ { sub(/^[^:]+:[[:blank:]]*/, ""); sub(/\r$/, ""); print }' "$temporary/headers")"
+  if [[ "$pdf_header" != rendered ]]; then
+    echo "Expected X-Simopram-PDF: rendered, received $([[ -z "$pdf_header" ]] && echo missing || echo 'an unexpected value')." >&2
+    exit 1
+  fi
+  echo "[$release] Check expected PDF runtime release ID"
+fi
+if [[ "$runtime_release" != "$release" ]]; then
+  if [[ ! "$runtime_release" =~ ^[a-zA-Z0-9_-]{1,100}$ ]]; then
+    runtime_release='<invalid release ID>'
+  fi
+  echo "PHP-FPM served the wrong release (expected $release, received $runtime_release)." >&2
+  exit 1
+fi
+if [[ "$mode" == runtime ]]; then
+  exit 0
+fi
 request "$public_origin/deploy-release.txt" "$temporary/release" "${public_options[@]}"
 [[ "$(cat "$temporary/release")" == "$release" ]] || { echo 'Nginx served the wrong release' >&2; exit 1; }
 request "$public_origin/" "$temporary/landing" "${public_options[@]}"
