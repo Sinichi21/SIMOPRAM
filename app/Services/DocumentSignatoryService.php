@@ -7,6 +7,7 @@ use App\Models\DocumentSignatoryProfile;
 use App\Models\SchoolDocumentSetting;
 use App\Models\ScoutAdministrationProfile;
 use App\Models\User;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\ValidationException;
 
@@ -127,7 +128,7 @@ class DocumentSignatoryService
             'identity' => $number !== '' ? $type.'. '.$number : ''];
     }
 
-    /** @return Collection<int, User> */
+    /** @return Collection<int, Coach> */
     public function coachesForSchool(int $schoolId): Collection
     {
         return Coach::query()->where('school_id', $schoolId)->where('is_active', true)
@@ -136,14 +137,61 @@ class DocumentSignatoryService
 
     public function resolveCoach(int $coachId, int $schoolId): array
     {
-        $coach = $this->coachesForSchool($schoolId)->firstWhere('id', $coachId);
+        $coach = Coach::query()->where('school_id', $schoolId)->where('is_active', true)->find($coachId);
         if (! $coach) {
-            throw ValidationException::withMessages(['signatory' => 'Pembina tidak tersedia. Pilih pembina aktif sekolah ini; jika sudah memiliki akun, gunakan pilihan akun pengguna.']);
+            throw ValidationException::withMessages(['signatory' => 'Pembina tidak tersedia. Pilih pembina aktif dari sekolah ini.']);
+        }
+        if ($coach->user_id) {
+            $user = User::query()->where('is_active', true)
+                ->whereHas('schoolMemberships', fn ($membership) => $membership
+                    ->where('school_id', $schoolId)->where('is_active', true)->whereNull('left_at'))
+                ->find($coach->user_id);
+            if (! $user) {
+                throw ValidationException::withMessages(['signatory' => 'Akun pembina tidak aktif atau tidak memiliki keanggotaan aktif di sekolah ini.']);
+            }
+
+            return $this->identityFor($user, $schoolId);
         }
         $number = trim((string) $coach->nip);
 
         return ['user_id' => null, 'name' => $coach->name, 'position' => $coach->position ?: 'Pembina Pramuka',
             'identifier_type' => 'NTA', 'identifier_number' => $number, 'identity' => $number !== '' ? 'NTA. '.$number : ''];
+    }
+
+    public function forReport(?SchoolDocumentSetting $setting, int $schoolId, array $slots, array $requiredNames = []): array
+    {
+        $signatories = [];
+        $labels = ['principal' => 'Kepala Sekolah', 'responsible' => 'Penanggung Jawab', 'coordinator' => 'Koordinator'];
+        foreach ($slots as $slot) {
+            try {
+                $identity = $this->configured($setting, $slot, $schoolId);
+                if ($identity === null && $slot === 'responsible' && $setting?->responsible_coach_id) {
+                    $identity = $this->resolveCoach($setting->responsible_coach_id, $schoolId);
+                }
+                $signatories[$slot] = $identity;
+            } catch (ValidationException) {
+                $this->reportSignatoryError('Penandatangan '.$labels[$slot].' tidak lagi tersedia. Perbarui konfigurasi pada Pengaturan → Dokumen Sekolah.');
+            }
+            if (array_key_exists($slot, $requiredNames) && blank($identity['name'] ?? $requiredNames[$slot])) {
+                $this->reportSignatoryError('Lengkapi penandatangan '.$labels[$slot].' pada Pengaturan → Dokumen Sekolah sebelum menerbitkan PDF.');
+            }
+        }
+
+        return $signatories;
+    }
+
+    private function reportSignatoryError(string $message): never
+    {
+        $response = request()->expectsJson()
+            ? response()->json(['message' => $message, 'errors' => ['signatory' => [$message]]], 422)
+            : response()->view('errors.layout', [
+                'code' => 422,
+                'errorDescription' => $message,
+                'errorActionUrl' => auth()->user()?->can('school_documents.view') ? route('settings.school-documents') : null,
+                'errorActionLabel' => 'Buka Pengaturan Dokumen Sekolah',
+            ], 422);
+
+        throw new HttpResponseException($response);
     }
 
     /** @return Collection<int, User> */
@@ -155,7 +203,7 @@ class DocumentSignatoryService
                 $query->whereHas('schoolMemberships', function ($membership) use ($schoolId): void {
                     $membership->where('school_id', $schoolId)->where('is_active', true)->whereNull('left_at');
                 })->orWhere(function ($legacy) use ($schoolId): void {
-                    $legacy->whereDoesntHave('schoolMemberships', fn ($membership) => $membership->where('school_id', $schoolId))
+                    $legacy->whereDoesntHave('schoolMemberships')
                         ->whereHas('coach', fn ($coach) => $coach->where('school_id', $schoolId)->where('is_active', true));
                 });
             })

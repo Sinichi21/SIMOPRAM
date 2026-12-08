@@ -33,7 +33,8 @@ class LpjReportController extends Controller
             (int) $validated['semester_id'],
             $validated['period_type'],
             isset($validated['month']) ? (int) $validated['month'] : null,
-            isset($validated['coach_id']) ? (int) $validated['coach_id'] : null
+            isset($validated['coach_id']) ? (int) $validated['coach_id'] : null,
+            requireSignatories: true,
         );
 
         $data['manualStudentAttendance'] = (bool) ($validated['manual_student_attendance'] ?? false);
@@ -85,22 +86,17 @@ class LpjReportController extends Controller
             .$verification->issued_at->format('Ymd-His')
             .'.pdf';
 
-        $pdf = Pdf::loadView('reports.pdf.lpj', $data)
-            ->setPaper('a4', 'portrait');
-
         try {
-            $binary = $pdf->output();
+            $binary = Pdf::loadView('reports.pdf.lpj', $data)->setPaper('a4', 'portrait')->output();
 
             $reportVerificationService->archivePdf(
                 verification: $verification,
                 binary: $binary,
                 filename: $filename,
                 signatoryUserIds: [
-                    data_get($data, 'documentSetting.principal_signatory_user_id'),
-                    $data['selectedCoach']
-                        ? null
-                        : data_get($data, 'documentSetting.responsible_signatory_user_id'),
-                    data_get($data, 'documentSetting.coordinator_signatory_user_id'),
+                    $data['signatories']['principal']['user_id'] ?? null,
+                    $data['signatories']['responsible']['user_id'] ?? null,
+                    $data['signatories']['coordinator']['user_id'] ?? null,
                 ]
             );
         } catch (Throwable $exception) {

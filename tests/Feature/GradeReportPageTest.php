@@ -6,8 +6,10 @@ use App\Models\AcademicYear;
 use App\Models\AssessmentConfig;
 use App\Models\AssessmentFactor;
 use App\Models\Classroom;
+use App\Models\Coach;
 use App\Models\ReportVerification;
 use App\Models\School;
+use App\Models\SchoolDocumentSetting;
 use App\Models\ScoutLevel;
 use App\Models\ScoutUnit;
 use App\Models\Semester;
@@ -250,6 +252,15 @@ test('monitoring and scoped downloads share the selected period roster', functio
 test('a scoped final PDF keeps its archived scores after reopening', function () {
     Storage::fake('local');
     $fixture = gradeExportFixture();
+    $principal = User::factory()->create(['name' => 'Kepala Sekolah Awal', 'system_role' => 'principal', 'is_active' => true]);
+    $principal->schoolMemberships()->create(['school_id' => $fixture['school']->id]);
+    $coach = Coach::query()->create(['name' => 'Pembina Awal', 'is_active' => true, 'user_id' => $principal->id]);
+    SchoolDocumentSetting::query()->create([
+        'manual_signatories' => [
+            'principal' => ['coach_id' => $coach->id],
+            'responsible' => ['name' => 'Pembina', 'position' => 'Penanggung Jawab'],
+        ],
+    ]);
     $student = gradeExportStudent($fixture, '00001', 'Anggota final', 64);
     $scope = [$fixture['year']->id, $fixture['semester']->id, 'student', [$student->id]];
     $params = [
@@ -268,9 +279,11 @@ test('a scoped final PDF keeps its archived scores after reopening', function ()
     $document = ReportVerification::query()->firstOrFail();
     $archive = Storage::disk('local')->get($document->file_path);
 
+    $principal->update(['name' => 'Kepala Sekolah Berikutnya']);
     app(GradeReportService::class)->changeFinalization(...[...$scope, 'Koreksi nilai']);
     app(AssessmentService::class)->saveManualScore($fixture['config'], $student, $fixture['factor']->id, 90);
     expect((float) $document->fresh()->metadata['grade_snapshot']['members'][0]['final_score'])->toBe(64.0)
+        ->and($document->fresh()->required_signatories)->toBe([['user_id' => $principal->id, 'name' => 'Kepala Sekolah Awal']])
         ->and(Storage::disk('local')->get($document->file_path))->toBe($archive);
 });
 
@@ -354,6 +367,10 @@ test('locked snapshots export their frozen values without recalculating live gra
 test('PDF review streams the archived export without generating a second official document', function () {
     Storage::fake('local');
     $fixture = gradeExportFixture();
+    SchoolDocumentSetting::query()->create([
+        'principal_name' => 'Kepala Sekolah',
+        'manual_signatories' => ['responsible' => ['name' => 'Pembina', 'position' => 'Penanggung Jawab']],
+    ]);
     gradeExportStudent($fixture, '00123', 'Siswa PDF', 80);
     $response = $this->get(route('reports.grades.pdf', [
         'academic_year_id' => $fixture['year']->id, 'semester_id' => $fixture['semester']->id, 'review' => 1, 'issue' => 1,
@@ -375,6 +392,64 @@ test('PDF review streams the archived export without generating a second officia
     }
     ReportVerification::query()->sole()->update(['revoked_at' => now()]);
     $this->get($download)->assertConflict();
+});
+
+test('a draft PDF validates the configured signatory only when signatures are shown', function (string $state, bool $valid) {
+    $fixture = gradeExportFixture();
+    gradeExportStudent($fixture, '00001', 'Anggota', 75);
+    $coachSchool = $state === 'foreign' ? School::factory()->create() : $fixture['school'];
+    $coach = $coachSchool->coaches()->create([
+        'name' => 'Pembina Penanggung Jawab', 'is_active' => $state !== 'inactive',
+    ]);
+    $setting = SchoolDocumentSetting::query()->create(['manual_signatories' => ['responsible' => ['coach_id' => $coach->id]]]);
+    if (in_array($state, ['linked', 'inactive-account', 'account'], true)) {
+        $user = User::factory()->create(['is_active' => $state !== 'inactive-account']);
+        $user->schoolMemberships()->create(['school_id' => $fixture['school']->id]);
+        $coach->update(['user_id' => $user->id]);
+        if ($state === 'account') {
+            $setting->update(['responsible_signatory_user_id' => $user->id, 'manual_signatories' => null]);
+        }
+    }
+    if ($state === 'deleted') {
+        $coach->delete();
+    }
+    if ($state === 'empty') {
+        $setting->delete();
+    }
+    $params = [
+        'academic_year_id' => $fixture['year']->id, 'semester_id' => $fixture['semester']->id,
+        'mode' => 'draft', 'review' => 1,
+    ];
+    $response = $this->get(route('reports.grades.pdf', $params));
+    if ($valid) {
+        $response->assertStatus(303);
+    } else {
+        $response->assertUnprocessable()->assertSee('Penandatangan Penanggung Jawab tidak lagi tersedia');
+        $this->get(route('reports.grades.pdf', $params + ['hide_signatures' => 1, 'download' => 1]))
+            ->assertOk()->assertHeader('Content-Type', 'application/pdf');
+    }
+    $this->assertDatabaseCount('report_verifications', 0);
+})->with([
+    'master coach' => ['master', true],
+    'linked coach' => ['linked', true],
+    'user account' => ['account', true],
+    'empty settings' => ['empty', true],
+    'inactive coach' => ['inactive', false],
+    'inactive linked account' => ['inactive-account', false],
+    'deleted coach' => ['deleted', false],
+    'foreign coach' => ['foreign', false],
+]);
+
+test('official PDF issuance requires signatory names even when the preview can omit signatures', function () {
+    $fixture = gradeExportFixture();
+    $student = gradeExportStudent($fixture, '00001', 'Anggota', 75);
+    app(GradeReportService::class)->changeFinalization($fixture['year']->id, $fixture['semester']->id, 'student', [$student->id]);
+
+    $this->post(route('reports.grades.pdf'), [
+        'academic_year_id' => $fixture['year']->id, 'semester_id' => $fixture['semester']->id,
+        'mode' => 'final', 'scope' => 'student', 'selection' => [$student->id], 'issue' => 1, 'hide_signatures' => 1,
+    ])->assertUnprocessable()->assertSee('Lengkapi penandatangan Kepala Sekolah')->assertSee('Buka Pengaturan Dokumen Sekolah');
+    $this->assertDatabaseCount('report_verifications', 0);
 });
 
 test('grade PDF renders variable column groups on landscape paper without issuing an archive', function (int $columns, string $paper, bool $hideColumns, int $studentsCount, bool $shortNames = false) {

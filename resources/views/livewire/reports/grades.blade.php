@@ -170,6 +170,10 @@
                                 <input type="hidden" name="mode" value="{{ $exportMode }}">
                                 <input type="hidden" name="scope" value="{{ $exportScopeType }}">
                                 <input type="hidden" name="review" value="1">
+                                <label class="flex items-center gap-2">
+                                    <input type="checkbox" name="hide_signatures" value="1">
+                                    Sembunyikan tanda tangan pada pratinjau
+                                </label>
                                 @foreach ($exportSelection as $id)
                                     <input wire:key="export-pdf-selection-{{ $id }}" type="hidden" name="selection[]" value="{{ $id }}">
                                 @endforeach

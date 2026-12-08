@@ -23,7 +23,8 @@ class LpjReportService
         int $semesterId,
         string $periodType,
         ?int $month = null,
-        ?int $coachId = null
+        ?int $coachId = null,
+        bool $requireSignatories = false,
     ): array {
         $school = app(SchoolContext::class)->school();
         abort_unless($school, 409, 'Pilih sekolah aktif terlebih dahulu.');
@@ -50,6 +51,16 @@ class LpjReportService
         $scoutGroup = ScoutGroup::query()
             ->where('is_active', true)
             ->first();
+        $signatorySlots = ['principal' => $documentSetting?->principal_name ?: $scoutGroup?->kamabigus_name];
+        if (! $selectedCoach) {
+            $signatorySlots['responsible'] = $scoutGroup?->head_coach_name;
+        }
+        if ($periodType === 'semester') {
+            $signatorySlots['coordinator'] = $documentSetting?->coordinator_name;
+        }
+        $signatories = app(DocumentSignatoryService::class)->forReport(
+            $documentSetting, (int) $school->id, array_keys($signatorySlots), $requireSignatories ? $signatorySlots : [],
+        );
 
         $activities = Activity::query()
             ->where('academic_year_id', $academicYear->id)
@@ -94,6 +105,7 @@ class LpjReportService
             'academicYear' => $academicYear,
             'semester' => $semester,
             'documentSetting' => $documentSetting,
+            'signatories' => $signatories,
             'selectedCoach' => $selectedCoach,
             'responsiblePhone' => $selectedCoach
                 ? $selectedCoach->phone

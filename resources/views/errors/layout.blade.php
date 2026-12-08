@@ -5,6 +5,7 @@
         403 => ['Akses belum tersedia.', 'Akun Anda belum memiliki izin untuk membuka halaman ini.', 'Hubungi pengelola sekolah jika Anda memerlukan akses.'],
         404 => ['Sepertinya salah arah.', 'Halaman yang Anda cari tidak ditemukan. Alamatnya mungkin berubah atau halaman sudah tidak tersedia.', 'Periksa kembali alamat halaman atau mulai dari beranda.'],
         419 => ['Sesi Anda telah berakhir.', 'Halaman ini sudah terlalu lama terbuka. Silakan buka kembali halaman dan coba lagi.', 'Jika sebelumnya mengisi formulir, periksa kembali data sebelum mengirim ulang.'],
+        422 => ['Periksa kembali data.', 'Permintaan Anda tidak dapat diproses.', 'Perbarui pengaturan atau pilihan Anda, lalu coba kembali.'],
         429 => ['Istirahat sejenak, yuk.', 'Terlalu banyak permintaan dalam waktu singkat.', 'Tunggu beberapa saat sebelum membuka halaman kembali.'],
         500 => ['Ada kendala di sistem.', 'Kami belum dapat memproses permintaan Anda saat ini.', 'Silakan coba lagi nanti. Jika kendala berlanjut, hubungi pengelola.'],
         502, 504 => ['Koneksi sedang terkendala.', 'Layanan belum dapat merespons permintaan Anda saat ini.', 'Tunggu beberapa saat, lalu buka kembali halaman ini.'],
@@ -90,10 +91,12 @@
             <section aria-labelledby="error-heading">
                 <div class="eyebrow"><span class="dot" aria-hidden="true"></span> {{ $status >= 500 ? 'Layanan sementara terganggu' : 'Ada kendala dalam perjalanan' }}</div>
                 <h1 id="error-heading">{{ $heading }}</h1>
-                <p class="description">{{ $description }}</p>
+                <p class="description">{{ $errorDescription ?? $description }}</p>
                 <div class="actions">
                     <a href="{{ route('home') }}" class="button">Kembali ke beranda <span aria-hidden="true">&nbsp;→</span></a>
-                    @if ($status === 401 || $status === 419)
+                    @if (! empty($errorActionUrl))
+                        <a href="{{ $errorActionUrl }}" class="button button-secondary">{{ $errorActionLabel }}</a>
+                    @elseif ($status === 401 || $status === 419)
                         <a href="{{ route('login') }}" class="button button-secondary">Masuk kembali</a>
                     @else
                         <a href="mailto:admin@simpram.my.id" class="button button-secondary">Hubungi pengelola</a>

@@ -1,8 +1,6 @@
 @php
-    $signatoryService = app(\App\Services\DocumentSignatoryService::class);
-
-    $principal = $signatoryService->configured($documentSetting, 'principal', (int) $school->id);
-    $responsible = $signatoryService->configured($documentSetting, 'responsible', (int) $school->id);
+    $principal = $signatories['principal'] ?? null;
+    $responsible = $signatories['responsible'] ?? null;
 
     $legacyCoach = $documentSetting?->responsibleCoach;
 

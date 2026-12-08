@@ -104,7 +104,7 @@
                                     <option value="{{ $coach->id }}">{{ $coach->name }} — {{ $coach->position ?: 'Pembina Pramuka' }}</option>
                                 @endforeach
                             </flux:select>
-                            <flux:text>Nama, jabatan, dan NTA mengikuti Master Data Pembina. Tidak memerlukan approval akun.</flux:text>
+                            <flux:text>Nama, jabatan, dan NTA mengikuti Master Data Pembina. Jika pembina sudah memperoleh akun sekolah yang aktif, simpan pengaturan untuk memakai akun tersebut.</flux:text>
                         @elseif ($signatorySources[$slot] === 'manual')
                             <flux:input wire:model="manualSignatories.{{ $slot }}.name" label="Nama penandatangan" />
                             <flux:input wire:model="manualSignatories.{{ $slot }}.position" label="Jabatan" />
@@ -128,6 +128,7 @@
                 @endforeach
             </div>
 
+            <flux:error name="signatory" />
             <div class="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950/40 dark:text-zinc-400">
                 Slot tidak membatasi role. Label hanya menentukan posisi pada layout laporan.
                 Jabatan yang tercetak tetap mengikuti profil user.

@@ -225,6 +225,7 @@ STAGE='Check shared storage access'
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
+  "$SHARED_DIR/storage/fonts" \
   "$SHARED_DIR/storage/logs")
 
 # Fail before maintenance/migrations if the deployment user cannot write to
@@ -239,6 +240,7 @@ shared_runtime_directories=(
   "$SHARED_DIR/storage/framework" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
+  "$SHARED_DIR/storage/fonts" \
   "$SHARED_DIR/storage/logs"
 )
 for runtime_directory in "${shared_runtime_directories[@]}"; do

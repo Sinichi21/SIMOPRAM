@@ -11,6 +11,7 @@ use App\Models\ScoutGroup;
 use App\Models\Semester;
 use App\Models\Student;
 use App\Services\AttendanceCalculation;
+use App\Services\DocumentSignatoryService;
 use App\Services\GradeReportService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
@@ -220,10 +221,12 @@ class ReportPdfController extends Controller
 
         $documentSetting =
             SchoolDocumentSetting::query()
-                ->with(
-                    'responsibleCoach'
-                )
                 ->first();
+        $showSignatures = $issue || ! $request->boolean('hide_signatures');
+        $signatories = $showSignatures ? app(DocumentSignatoryService::class)->forReport(
+            $documentSetting, (int) $school->id, ['principal', 'responsible'],
+            $issue ? ['principal' => $documentSetting?->principal_name, 'responsible' => null] : [],
+        ) : [];
 
         $scoutGroup =
             ScoutGroup::query()
@@ -349,7 +352,8 @@ class ReportPdfController extends Controller
                     'showClassroom' => ! $request->boolean('hide_classroom'),
                     'showDescription' => ! $request->boolean('hide_description'),
                     'showWeights' => ! $request->boolean('hide_weights'),
-                    'showSignatures' => $issue || ! $request->boolean('hide_signatures'),
+                    'showSignatures' => $showSignatures,
+                    'signatories' => $signatories,
                     'verification' => $verification,
 
                     'verificationUrl' => $verificationUrl,
@@ -421,8 +425,8 @@ class ReportPdfController extends Controller
                     binary: $binary,
                     filename: $filename,
                     signatoryUserIds: [
-                        $documentSetting?->principal_signatory_user_id,
-                        $documentSetting?->responsible_signatory_user_id,
+                        $signatories['principal']['user_id'] ?? null,
+                        $signatories['responsible']['user_id'] ?? null,
                     ]
                 );
                 $request->attributes->set('file-preview.archive', $verification->code);
@@ -750,6 +754,10 @@ class ReportPdfController extends Controller
                 ->where('is_active', true)
                 ->first();
 
+        $signatories = app(DocumentSignatoryService::class)->forReport(
+            $documentSetting, (int) $school->id, ['principal', 'responsible'],
+            ['principal' => $documentSetting?->principal_name, 'responsible' => null],
+        );
         $verification = $reportVerificationService->issueReportDocument(
             schoolId: (int) $school->id,
             documentType: 'attendance',
@@ -785,6 +793,7 @@ class ReportPdfController extends Controller
                 'classroom' => $classroom,
                 'rows' => $rows,
                 'sessionCount' => $sessionIds->count(),
+                'signatories' => $signatories,
                 'documentSetting' => $documentSetting,
                 'scoutGroup' => $scoutGroup,
                 'verification' => $verification,
@@ -807,8 +816,8 @@ class ReportPdfController extends Controller
                 binary: $binary,
                 filename: $filename,
                 signatoryUserIds: [
-                    $documentSetting?->principal_signatory_user_id,
-                    $documentSetting?->responsible_signatory_user_id,
+                    $signatories['principal']['user_id'] ?? null,
+                    $signatories['responsible']['user_id'] ?? null,
                 ]
             );
         } catch (Throwable $exception) {

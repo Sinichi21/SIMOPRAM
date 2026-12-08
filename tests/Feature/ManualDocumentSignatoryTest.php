@@ -11,6 +11,7 @@ use App\Services\DocumentSignatoryService;
 use App\Services\ReportVerificationService;
 use App\Support\SchoolContext;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
 beforeEach(function () {
@@ -42,7 +43,8 @@ test('manual signatories replace account selection without requesting approval a
     foreach (DocumentSignatoryService::SLOTS as $slot => $property) {
         expect(app(DocumentSignatoryService::class)->configured($setting, $slot, $school->id))->toMatchArray(['user_id' => null, 'name' => 'Pejabat Manual '.$slot, 'identity' => 'NIP. 001234']);
     }
-    $html = view('reports.pdf.partials.signature', ['school' => $school, 'documentSetting' => $setting])->render();
+    $signatories = app(DocumentSignatoryService::class)->forReport($setting, $school->id, ['principal', 'responsible']);
+    $html = view('reports.pdf.partials.signature', ['school' => $school, 'documentSetting' => $setting, 'signatories' => $signatories])->render();
     expect($html)->toContain('Pejabat Manual principal', 'Pejabat Manual responsible');
     $service = app(ReportVerificationService::class);
     $document = $service->issueDocument(schoolId: $school->id, documentType: 'grades', sourceType: 'test', sourceId: 1, snapshotChecksum: str_repeat('a', 64), title: 'Laporan manual');
@@ -89,4 +91,23 @@ test('master coach selection rejects inactive or foreign coaches', function () {
     $coach->save();
     Livewire::test(SchoolDocuments::class)->set('signatorySources.responsible', 'coach')->set('coachSignatories.responsible', $coach->id)->call('save')->assertHasErrors('signatory');
     $this->assertDatabaseCount('school_document_settings', 0);
+});
+
+test('a linked master coach needs active membership and normalizes only when saved', function () {
+    $school = app(SchoolContext::class)->school();
+    $account = User::factory()->create(['is_active' => true]);
+    $coach = Coach::query()->create(['name' => 'Pembina Lama', 'user_id' => $account->id, 'is_active' => true]);
+    $setting = SchoolDocumentSetting::query()->create(['manual_signatories' => ['responsible' => ['coach_id' => $coach->id]]]);
+    $service = app(DocumentSignatoryService::class);
+    $foreign = School::factory()->create();
+    $account->schoolMemberships()->create(['school_id' => $foreign->id, 'is_active' => true]);
+    expect(fn () => $service->configured($setting, 'responsible', $school->id))->toThrow(ValidationException::class);
+    expect(fn () => $service->resolve($account->id, $school->id))->toThrow(ValidationException::class);
+    $account->schoolMemberships()->create(['school_id' => $school->id, 'is_active' => true]);
+    expect($service->configured($setting, 'responsible', $school->id)['user_id'])->toBe($account->id)
+        ->and($service->coachesForSchool($school->id)->modelKeys())->not->toContain($coach->id)
+        ->and($setting->fresh()->responsible_signatory_user_id)->toBeNull();
+    Livewire::test(SchoolDocuments::class)->call('save')->assertHasNoErrors();
+    expect($setting->fresh()->responsible_signatory_user_id)->toBe($account->id)
+        ->and($setting->fresh()->manual_signatories ?? [])->not->toHaveKey('responsible');
 });
