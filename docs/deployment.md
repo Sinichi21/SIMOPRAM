@@ -1,5 +1,7 @@
 # Kontrak deployment SIMPRAM
 
+Acceptance memeriksa header DomPDF dan identitas release lewat probe HTTP loopback yang sama dengan health check deploy. Resolusi path cache dilakukan sebagai `www-data` karena `shared` bermode 2750. Fixture menguji bahwa akun OS yang tidak terkait gagal mengikuti symlink tersebut dan bahwa akun PHP-FPM serta deploy dapat menulis ke cache. Diagnostik menampilkan status HTTP, identitas release, dan path cache yang relevan tanpa mencetak seluruh respons.
+
 DomPDF menggunakan `shared/storage/fonts` melalui symlink `storage` pada setiap release. Jalankan provisioning yang sama pada VPS lama agar direktori mendapat grup dan default ACL runtime. Preflight memeriksa akses tulis sebelum aktivasi. Probe FastCGI loopback merender PDF menggunakan DejaVu Sans dan memeriksa akses tulis font cache serta direktori sementara. Acceptance CI menjalankan probe pada setiap release dan setelah rollback.
 
 ## Audit dan riwayat

@@ -72,18 +72,53 @@ deploy() {
 }
 
 assert_pdf_runtime() {
-  local response
-  response="$(curl --fail --silent --show-error --max-time 20 --include \
-    -H 'Host: simopram-ci.test' -H 'X-Simopram-Release: current' http://127.0.0.1:9083/_deploy/runtime)"
-  grep -Fixq 'X-Simopram-PDF: rendered' <<< "${response//$'\r'/}"
-  grep -Fxq "$1" <<< "${response//$'\r'/}"
-  [[ "$(readlink -f "$app/current/storage/fonts")" == "$app/shared/storage/fonts" ]]
+  local release="$1" actual expected
+  bash scripts/http-health.sh "$app/releases/$release" "$origin" runtime
+
+  echo "[$release] Check canonical shared font directory as www-data"
+  actual="$(sudo -u www-data realpath -e "$app/current/storage/fonts")" || {
+    echo "[$release] www-data cannot resolve $app/current/storage/fonts." >&2
+    return 1
+  }
+  expected="$(sudo -u www-data realpath -e "$app/shared/storage/fonts")" || {
+    echo "[$release] www-data cannot resolve $app/shared/storage/fonts." >&2
+    return 1
+  }
+  if [[ "$actual" != "$expected" ]]; then
+    echo "[$release] Shared font path mismatch (expected $expected, received $actual)." >&2
+    return 1
+  fi
+
+  echo "[$release] Check font cache permission for www-data and simopram-deploy"
+  local runtime_user
+  for runtime_user in www-data simopram-deploy; do
+    if ! sudo -u "$runtime_user" test -w "$actual"; then
+      echo "[$release] Expected $runtime_user to have write access to $actual, but access was denied." >&2
+      return 1
+    fi
+  done
 }
 
 APPROVAL="$revision" deploy acceptance-1
+echo '[acceptance-1] Verify canonical font path is private to runtime users'
+if sudo -u nobody readlink -f "$app/current/storage/fonts" >/dev/null 2>&1; then
+  echo '[acceptance-1] An unrelated local user unexpectedly resolved the shared font cache.' >&2
+  exit 1
+fi
 assert_pdf_runtime acceptance-1
+echo '[acceptance-1] Check that the public origin denies the internal PDF probe'
+public_status="$(curl --silent --show-error --max-time 20 --noproxy '*' --connect-to '::127.0.0.1:' \
+  --output /dev/null --write-out '%{http_code}' "$origin/_deploy/runtime")" || {
+  echo '[acceptance-1] Public origin request failed while checking the internal probe.' >&2
+  exit 1
+}
+[[ "$public_status" == 404 ]] || {
+  echo "[acceptance-1] Public runtime probe expected HTTP 404, received $public_status." >&2
+  exit 1
+}
 sudo -u www-data touch "$app/shared/storage/fonts/.acceptance-persist"
 deploy acceptance-1
+assert_pdf_runtime acceptance-1
 printf '\n<!-- deployment acceptance Blade change -->\n' >> "$fixture/resources/views/landing/index.blade.php"
 printf '\n/* deployment acceptance frontend change */\n' >> "$(find "$fixture/public/build/assets" -name '*.css' -print -quit)"
 package_variant() {
@@ -146,7 +181,11 @@ if deploy rollback-probe "$fixture.failure.tar.gz" > "$fixture/http-rollback.log
 grep -F 'Failed during Confirm the public origin serves the new release' "$fixture/http-rollback.log"
 grep -F 'Restored release passed HTTP checks' "$fixture/http-rollback.log"
 assert_pdf_runtime acceptance-3
-sudo -u www-data test -f "$app/shared/storage/fonts/.acceptance-persist"
+echo '[acceptance-3] Check shared font cache persistence after rollback'
+sudo -u www-data test -f "$app/current/storage/fonts/.acceptance-persist" || {
+  echo '[acceptance-3] Font cache persistence marker is missing after rollback.' >&2
+  exit 1
+}
 [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
 sudo -u simopram-deploy cmp "$app/shared/.env" "$app/shared/integration-preserve"
 sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-upload"

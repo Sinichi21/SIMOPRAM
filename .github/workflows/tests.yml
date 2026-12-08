@@ -132,7 +132,9 @@ jobs:
           sudo apt-get install -y nginx acl redis-server php8.3-cli php8.3-fpm php8.3-mysql php8.3-redis php8.3-mbstring php8.3-intl php8.3-gd php8.3-zip php8.3-xml php8.3-curl
           sudo systemctl start mysql redis-server php8.3-fpm nginx
       - name: Verify consecutive deployments and rollback
-        run: bash scripts/test-deploy-runtime.sh "$RUNNER_TEMP/simopram-release.tar.gz"
+        run: |
+          bash scripts/test-http-health.sh
+          bash scripts/test-deploy-runtime.sh "$RUNNER_TEMP/simopram-release.tar.gz"
       - name: Show isolated runtime logs on failure
         if: failure()
         run: |
