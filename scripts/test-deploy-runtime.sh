@@ -211,7 +211,7 @@ expect_current "$app/releases/acceptance-3"
 assert_font_permission_failure() {
   local status
   expect_failed_deploy denied-font-cache "$archive" "$fixture/font-permission.log" \
-    'Failed during Verify current release HTTP health' 'Expected HTTP 200, received 503 for http://127.0.0.1:9083/_deploy/runtime'
+    '[denied-font-cache] Verify current release HTTP health' 'Expected HTTP 200, received 503 for http://127.0.0.1:9083/_deploy/runtime'
   status="$(curl --silent --show-error --max-time 20 --noproxy '*' \
     -H 'Host: simopram-ci.test' -H 'X-Simopram-Release: current' \
     --output "$fixture/font-probe.body" --write-out '%{http_code}' http://127.0.0.1:9083/_deploy/runtime)" || {
