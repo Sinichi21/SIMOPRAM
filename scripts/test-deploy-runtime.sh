@@ -64,11 +64,40 @@ sudo -u simopram-deploy touch "$app/shared/storage/app/private/preserved-upload"
 
 deploy() {
   local release=$1 artifact=${2:-$archive} hash
-  hash="$(sha256sum "$artifact" | cut -d ' ' -f1)"
-  sudo install -o simopram-deploy -g www-data -m 0600 "$artifact" "$app/incoming/$release.tar.gz"
+  hash="$(sha256sum "$artifact" | cut -d ' ' -f1)" || return 1
+  sudo install -o simopram-deploy -g www-data -m 0600 "$artifact" "$app/incoming/$release.tar.gz" || return 1
   sudo -Hu simopram-deploy env APP_DIR="$app" ARCHIVE="$app/incoming/$release.tar.gz" RELEASE_ID="$release" \
     HEALTH_BASE_URL="$origin" EXPECTED_SHA="$revision" EXPECTED_ARCHIVE_HASH="$hash" \
     MIGRATION_APPROVED_SHA="${APPROVAL:-}" bash -s < scripts/deploy.sh
+}
+
+expect_failed_deploy() {
+  local release="$1" artifact="$2" log="$3" expected
+  shift 3
+  if deploy "$release" "$artifact" > "$log" 2>&1; then
+    echo "[$release] Expected deployment to fail." >&2
+    cat "$log" >&2
+    return 1
+  fi
+  for expected in "$@"; do
+    if ! grep -F -- "$expected" "$log"; then
+      echo "[$release] Missing expected diagnostic: $expected" >&2
+      cat "$log" >&2
+      return 1
+    fi
+  done
+}
+
+expect_current() {
+  local expected="$1" actual
+  actual="$(readlink "$app/current")" || {
+    echo "Expected current to be a symlink to $expected." >&2
+    return 1
+  }
+  if [[ "$actual" != "$expected" ]]; then
+    echo "Expected current to point to $expected, received $actual." >&2
+    return 1
+  fi
 }
 
 assert_pdf_runtime() {
@@ -152,19 +181,58 @@ APPROVAL="$revision" deploy acceptance-3 "$fixture.migration.tar.gz"
 assert_pdf_runtime acceptance-3
 mysql_ci -N simopram_deploy_ci -e "SHOW TABLES LIKE 'deployment_acceptance_probe'" | grep -Fx deployment_acceptance_probe
 
-runtime_directory="$app/shared/storage/app/private/journal-uploads"
-sudo setfacl -m u:www-data:rx "$runtime_directory"
-if deploy denied-cache > "$fixture/permission.log" 2>&1; then exit 1; fi
-sudo setfacl -x u:www-data "$runtime_directory"
-grep -F 'PHP used a fallback temp directory' "$fixture/permission.log"
-[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+with_fpm_write_denied() (
+  local directory="$1" backup="$2"
+  shift 2
+  sudo getfacl -p -- "$directory" > "$backup"
+  trap '
+    status=$?
+    if ! sudo setfacl --restore="$backup"; then
+      echo "Failed to restore original ACL for $directory." >&2
+      exit 1
+    fi
+    exit "$status"
+  ' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  sudo setfacl -m u:www-data:rx "$directory"
+  if sudo -u www-data test -w "$directory"; then
+    echo "Expected www-data write access to be denied for $directory." >&2
+    exit 1
+  fi
+  "$@"
+)
+
+with_fpm_write_denied "$app/shared/storage/app/private/journal-uploads" "$fixture/journal.acl" \
+  expect_failed_deploy denied-cache "$archive" "$fixture/permission.log" \
+    'Failed during Check runtime write access as PHP-FPM user' 'PHP used a fallback temp directory'
+expect_current "$app/releases/acceptance-3"
+
+assert_font_permission_failure() {
+  local status
+  expect_failed_deploy denied-font-cache "$archive" "$fixture/font-permission.log" \
+    'Failed during Verify current release HTTP health' 'Expected HTTP 200, received 503 for http://127.0.0.1:9083/_deploy/runtime'
+  status="$(curl --silent --show-error --max-time 20 --noproxy '*' \
+    -H 'Host: simopram-ci.test' -H 'X-Simopram-Release: current' \
+    --output "$fixture/font-probe.body" --write-out '%{http_code}' http://127.0.0.1:9083/_deploy/runtime)" || {
+    echo 'Could not reach the active PDF probe while font cache write access was denied.' >&2
+    cat "$fixture/font-permission.log" >&2
+    return 1
+  }
+  if [[ "$status" != 503 ]] || ! grep -Fxq 'Deploy probe failed at DomPDF runtime' "$fixture/font-probe.body"; then
+    echo "Expected the active PDF probe to fail at DomPDF runtime with HTTP 503, received HTTP $status." >&2
+    cat "$fixture/font-permission.log" >&2
+    return 1
+  fi
+  expect_current "$app/releases/acceptance-3" || {
+    cat "$fixture/font-permission.log" >&2
+    return 1
+  }
+}
 
 font_directory="$app/shared/storage/fonts"
-sudo setfacl -m u:www-data:rx "$font_directory"
-if deploy denied-font-cache > "$fixture/font-permission.log" 2>&1; then exit 1; fi
-sudo setfacl -x u:www-data "$font_directory"
-grep -F "FPM runtime path $font_directory:" "$fixture/font-permission.log"
-[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+with_fpm_write_denied "$font_directory" "$fixture/fonts.acl" assert_font_permission_failure
+expect_current "$app/releases/acceptance-3"
 assert_pdf_runtime acceptance-3
 
 mv "$fixture/public/index.php" "$fixture/public/application.php"
@@ -177,31 +245,31 @@ if (($_SERVER['SERVER_PORT'] ?? '') !== '9083') {
 require __DIR__.'/application.php';
 PHP
 package_variant failure
-if deploy rollback-probe "$fixture.failure.tar.gz" > "$fixture/http-rollback.log" 2>&1; then exit 1; fi
-grep -F 'Failed during Confirm the public origin serves the new release' "$fixture/http-rollback.log"
-grep -F 'Restored release passed HTTP checks' "$fixture/http-rollback.log"
+expect_failed_deploy rollback-probe "$fixture.failure.tar.gz" "$fixture/http-rollback.log" \
+  'Failed during Confirm the public origin serves the new release' 'Restored release passed HTTP checks'
 assert_pdf_runtime acceptance-3
 echo '[acceptance-3] Check shared font cache persistence after rollback'
 sudo -u www-data test -f "$app/current/storage/fonts/.acceptance-persist" || {
   echo '[acceptance-3] Font cache persistence marker is missing after rollback.' >&2
   exit 1
 }
-[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+expect_current "$app/releases/acceptance-3"
 sudo -u simopram-deploy cmp "$app/shared/.env" "$app/shared/integration-preserve"
 sudo -u simopram-deploy test -f "$app/shared/storage/app/private/preserved-upload"
 
 (
   exec 8<"$app/.deploy.lock"
   flock -n 8
-  if deploy concurrent-probe; then exit 1; fi
-  [[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+  expect_failed_deploy concurrent-probe "$archive" "$fixture/concurrent.log" \
+    'Another deployment holds the application lock.'
+  expect_current "$app/releases/acceptance-3"
 )
 
 sed -i "s/!== '9083'/=== '9083'/" "$fixture/public/index.php"
 package_variant candidate
-if deploy candidate-probe "$fixture.candidate.tar.gz" > "$fixture/candidate.log" 2>&1; then exit 1; fi
-grep -F 'Failed during Check candidate through Nginx and PHP-FPM' "$fixture/candidate.log"
-[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
+expect_failed_deploy candidate-probe "$fixture.candidate.tar.gz" "$fixture/candidate.log" \
+  'Failed during Check candidate through Nginx and PHP-FPM'
+expect_current "$app/releases/acceptance-3"
 
 mv "$fixture/public/application.php" "$fixture/public/index.php"
 sudo mkdir -p /etc/systemd/system/simopram-queue.service.d
@@ -212,10 +280,12 @@ UNIT
 sudo systemctl daemon-reload
 touch "$fixture/.fail-queue"
 package_variant queue
-if deploy queue-probe "$fixture.queue.tar.gz" > "$fixture/queue-rollback.log" 2>&1; then exit 1; fi
-grep -F 'Failed during Check queue execution and Reverb WebSocket' "$fixture/queue-rollback.log"
-grep -F 'Restored release passed HTTP checks' "$fixture/queue-rollback.log"
-[[ "$(readlink "$app/current")" == "$app/releases/acceptance-3" ]]
-systemctl is-active --quiet simopram-queue.service
+expect_failed_deploy queue-probe "$fixture.queue.tar.gz" "$fixture/queue-rollback.log" \
+  'Failed during Check queue execution and Reverb WebSocket' 'Restored release passed HTTP checks'
+expect_current "$app/releases/acceptance-3"
+systemctl is-active --quiet simopram-queue.service || {
+  echo 'Expected the queue service to be active after rollback.' >&2
+  exit 1
+}
 assert_pdf_runtime acceptance-3
 echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, FPM permissions, lock, HTTP and queue rollback'
