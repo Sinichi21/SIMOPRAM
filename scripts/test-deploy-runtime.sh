@@ -28,6 +28,8 @@ DB_DATABASE=simopram_deploy_ci
 DB_USERNAME=simopram_ci
 DB_PASSWORD=isolated-runner
 REDIS_CLIENT=phpredis
+REDIS_DB=0
+REDIS_CACHE_DB=1
 CACHE_STORE=redis
 SESSION_DRIVER=redis
 QUEUE_CONNECTION=redis
@@ -128,7 +130,19 @@ assert_pdf_runtime() {
   done
 }
 
-APPROVAL="$revision" deploy acceptance-1
+reverb_override=/etc/systemd/system/simopram-reverb.service.d/acceptance-delay.conf
+sudo mkdir -p "$(dirname "$reverb_override")"
+sudo tee "$reverb_override" >/dev/null <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'sleep 2; exec /usr/bin/php8.3 artisan reverb:start --host=127.0.0.1'
+UNIT
+sudo systemctl daemon-reload
+APPROVAL="$revision" deploy acceptance-1 |& tee "$fixture/initial.log"
+grep -F 'Reverb WebSocket probe failed on attempt 1; retrying.' "$fixture/initial.log"
+grep -E 'Reverb WebSocket ready on attempt [2-5]' "$fixture/initial.log"
+sudo rm -f "$reverb_override"
+sudo systemctl daemon-reload
 echo '[acceptance-1] Verify canonical font path is private to runtime users'
 if sudo -u nobody readlink -f "$app/current/storage/fonts" >/dev/null 2>&1; then
   echo '[acceptance-1] An unrelated local user unexpectedly resolved the shared font cache.' >&2
@@ -158,6 +172,61 @@ trap 'rm -rf -- "$fixture"; rm -f -- "$fixture".*.tar.gz' EXIT
 deploy acceptance-2 "$fixture.blade.tar.gz"
 assert_pdf_runtime acceptance-2
 sudo -u www-data test -x "$app/current"
+
+queue_pid() { systemctl show --property=MainPID --value simopram-queue.service; }
+queue_probe() {
+  local user="$1" release="$2"
+  shift 2
+  sudo -Hu "$user" env "$@" php8.3 "$release/scripts/runtime-health.php" queue "$(queue_pid)"
+}
+queue_probe simopram-deploy "$app/current" |& tee "$fixture/symlink-heartbeat.log"
+grep -F '"actual_release_id":"acceptance-2"' "$fixture/symlink-heartbeat.log"
+grep -F '"status":"ok"' "$fixture/symlink-heartbeat.log"
+queue_probe www-data "$app/releases/acceptance-2" |& tee "$fixture/canonical-heartbeat.log"
+grep -F '"status":"ok"' "$fixture/canonical-heartbeat.log"
+
+# Exercise the previous worker with the same commit SHA and a different release ID.
+queue_override=/etc/systemd/system/simopram-queue.service.d/acceptance-old-release.conf
+sudo mkdir -p "$(dirname "$queue_override")"
+sudo tee "$queue_override" >/dev/null <<UNIT
+[Service]
+WorkingDirectory=$app/releases/acceptance-1
+ExecStart=
+ExecStart=/usr/bin/php8.3 $app/releases/acceptance-1/artisan queue:work --sleep=2 --timeout=60 --tries=3
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl restart simopram-queue.service
+if queue_probe simopram-deploy "$app/current" > "$fixture/wrong-release.log" 2>&1; then exit 1; fi
+grep -F '"expected_release_id":"acceptance-2"' "$fixture/wrong-release.log"
+grep -F '"actual_release_id":"acceptance-1"' "$fixture/wrong-release.log"
+grep -F "\"actual_commit_sha\":\"$revision\"" "$fixture/wrong-release.log"
+grep -F '"status":"wrong_release"' "$fixture/wrong-release.log"
+sudo rm -f "$queue_override"
+sudo systemctl daemon-reload
+sudo systemctl restart simopram-queue.service
+queue_probe simopram-deploy "$app/current"
+
+alternate_config="$app/releases/acceptance-2/bootstrap/cache/acceptance-alternate.php"
+sudo -Hu simopram-deploy php8.3 -r '
+    umask(0077);
+    $configuration = require dirname($argv[1])."/config.php";
+    $configuration["cache"]["prefix"] .= "-isolated-heartbeat";
+    file_put_contents($argv[1], "<?php return ".var_export($configuration, true).";");
+' "$alternate_config"
+if queue_probe simopram-deploy "$app/current" APP_CONFIG_CACHE="$alternate_config" > "$fixture/cache-miss.log" 2>&1; then exit 1; fi
+grep -F '"cache_written":true' "$fixture/cache-miss.log"
+grep -F '"status":"cache_response_missing"' "$fixture/cache-miss.log"
+sudo -u simopram-deploy rm -f "$alternate_config"
+
+(
+  pid="$(queue_pid)"
+  sudo kill -STOP "$pid"
+  trap 'sudo kill -CONT "$pid"' EXIT
+  if queue_probe simopram-deploy "$app/current" > "$fixture/queue-timeout.log" 2>&1; then exit 1; fi
+  grep -F '"execution_observed":false' "$fixture/queue-timeout.log"
+  grep -F '"status":"queue_timeout"' "$fixture/queue-timeout.log"
+)
+queue_probe simopram-deploy "$app/current"
 
 cat > "$fixture/database/migrations/2099_01_01_000000_add_deployment_probe_table.php" <<'PHP'
 <?php
@@ -206,6 +275,21 @@ with_fpm_write_denied() (
 with_fpm_write_denied "$app/shared/storage/app/private/journal-uploads" "$fixture/journal.acl" \
   expect_failed_deploy denied-cache "$archive" "$fixture/permission.log" \
     'Failed during Check runtime write access as PHP-FPM user' 'PHP used a fallback temp directory'
+expect_current "$app/releases/acceptance-3"
+
+preview_directory="$app/shared/storage/app/private/temporary-file-reviews"
+sudo -u simopram-deploy mkdir "$preview_directory/acceptance-inherited-acl"
+sudo -u www-data touch "$preview_directory/acceptance-inherited-acl/worker-preview"
+sudo -u simopram-deploy rm "$preview_directory/acceptance-inherited-acl/worker-preview"
+sudo -u www-data rmdir "$preview_directory/acceptance-inherited-acl"
+if sudo -u nobody test -r "$preview_directory"; then exit 1; fi
+assert_preview_permission_failure() {
+  if queue_probe simopram-deploy "$app/current" > "$fixture/worker-preview.log" 2>&1; then exit 1; fi
+  grep -F '"status":"worker_preview_storage_denied"' "$fixture/worker-preview.log"
+  expect_failed_deploy denied-preview "$archive" "$fixture/preview-permissions.log" \
+    'Failed during Check runtime write access as PHP-FPM user' 'temporary-file-reviews'
+}
+with_fpm_write_denied "$preview_directory" "$fixture/preview.acl" assert_preview_permission_failure
 expect_current "$app/releases/acceptance-3"
 
 assert_font_permission_failure() {
@@ -281,11 +365,12 @@ sudo systemctl daemon-reload
 touch "$fixture/.fail-queue"
 package_variant queue
 expect_failed_deploy queue-probe "$fixture.queue.tar.gz" "$fixture/queue-rollback.log" \
-  'Failed during Check queue execution and Reverb WebSocket' 'Restored release passed HTTP checks'
+  'Failed during Check queue execution and Reverb WebSocket' 'simopram-queue.service has no active MainPID' \
+  'Restored release passed HTTP checks'
 expect_current "$app/releases/acceptance-3"
 systemctl is-active --quiet simopram-queue.service || {
   echo 'Expected the queue service to be active after rollback.' >&2
   exit 1
 }
 assert_pdf_runtime acceptance-3
-echo 'PASS: three consecutive releases, same-artifact rerun, expand migration approval, FPM permissions, lock, HTTP and queue rollback'
+echo 'PASS: consecutive releases, artifact rerun, migrations, runtime ACLs, systemd and Redis heartbeat, Reverb retries, deployment lock and rollback'

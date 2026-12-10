@@ -123,6 +123,11 @@ cat > "$TEST_DIR/bin/setfacl" <<'SH'
 #!/usr/bin/env bash
 exit 0
 SH
+cat > "$TEST_DIR/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == 'show --property=MainPID --value simopram-queue.service' ]] || exit 1
+echo 12345
+SH
 if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]]; then
   cat > "$TEST_DIR/bin/df" <<'SH'
 #!/usr/bin/env bash

@@ -96,15 +96,31 @@ restart_services() {
 
 verify_services() {
   (
+    local attempt queue_pid confirmed_pid
     cd "$1" || exit 1
     for attempt in {1..5}; do
       if "$PHP_BIN" scripts/runtime-health.php reverb; then
-        "$PHP_BIN" scripts/runtime-health.php queue
-        exit $?
+        echo "[$RELEASE_ID] Reverb WebSocket ready on attempt $attempt."
+        break
       fi
+      if [[ "$attempt" == 5 ]]; then
+        echo "[$RELEASE_ID] Reverb WebSocket remained unavailable after $attempt attempts." >&2
+        exit 1
+      fi
+      echo "[$RELEASE_ID] Reverb WebSocket probe failed on attempt $attempt; retrying." >&2
       sleep 1
     done
-    exit 1
+    queue_pid="$(systemctl show --property=MainPID --value simopram-queue.service)" || exit 1
+    if [[ ! "$queue_pid" =~ ^[1-9][0-9]*$ ]]; then
+      echo "[$RELEASE_ID] simopram-queue.service has no active MainPID." >&2
+      exit 1
+    fi
+    "$PHP_BIN" scripts/runtime-health.php queue "$queue_pid" || exit 1
+    confirmed_pid="$(systemctl show --property=MainPID --value simopram-queue.service)" || exit 1
+    if [[ "$confirmed_pid" != "$queue_pid" ]]; then
+      echo "[$RELEASE_ID] simopram-queue.service changed MainPID during heartbeat verification." >&2
+      exit 1
+    fi
   )
 }
 
@@ -222,6 +238,7 @@ STAGE='Check shared storage access'
 (umask 0002; mkdir -p \
   "$SHARED_DIR/storage/app/private/journal-uploads" \
   "$SHARED_DIR/storage/app/private/livewire-tmp" \
+  "$SHARED_DIR/storage/app/private/temporary-file-reviews" \
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework/cache/data" \
   "$SHARED_DIR/storage/framework/sessions" \
@@ -235,6 +252,7 @@ shared_runtime_directories=(
   "$SHARED_DIR/storage/app/private" \
   "$SHARED_DIR/storage/app/private/journal-uploads" \
   "$SHARED_DIR/storage/app/private/livewire-tmp" \
+  "$SHARED_DIR/storage/app/private/temporary-file-reviews" \
   "$SHARED_DIR/storage/app/public" \
   "$SHARED_DIR/storage/app/public/journals" \
   "$SHARED_DIR/storage/framework" \
