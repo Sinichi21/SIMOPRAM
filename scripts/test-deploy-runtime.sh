@@ -70,7 +70,7 @@ deploy() {
   sudo install -o simopram-deploy -g www-data -m 0600 "$artifact" "$app/incoming/$release.tar.gz" || return 1
   sudo -Hu simopram-deploy env APP_DIR="$app" ARCHIVE="$app/incoming/$release.tar.gz" RELEASE_ID="$release" \
     HEALTH_BASE_URL="$origin" EXPECTED_SHA="$revision" EXPECTED_ARCHIVE_HASH="$hash" \
-    MIGRATION_APPROVED_SHA="${APPROVAL:-}" bash -s < scripts/deploy.sh
+    MIGRATION_APPROVED_SHA="${APPROVAL:-}" PREFLIGHT_ONLY="${PREFLIGHT_ONLY:-0}" bash -s < scripts/deploy.sh
 }
 
 expect_failed_deploy() {
@@ -286,7 +286,7 @@ if sudo -u nobody test -r "$preview_directory"; then exit 1; fi
 assert_preview_permission_failure() {
   if queue_probe simopram-deploy "$app/current" > "$fixture/worker-preview.log" 2>&1; then exit 1; fi
   grep -F '"status":"worker_preview_storage_denied"' "$fixture/worker-preview.log"
-  expect_failed_deploy denied-preview "$archive" "$fixture/preview-permissions.log" \
+  PREFLIGHT_ONLY=1 expect_failed_deploy denied-preview "$archive" "$fixture/preview-permissions.log" \
     'Failed during Check runtime write access as PHP-FPM user' 'temporary-file-reviews'
 }
 with_fpm_write_denied "$preview_directory" "$fixture/preview.acl" assert_preview_permission_failure
