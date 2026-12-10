@@ -28,7 +28,7 @@ install -d -o "$deploy_user" -g www-data -m 2755 "$app_dir" "$app_dir/releases"
 install -d -o "$deploy_user" -g www-data -m 0700 "$app_dir/incoming"
 install -d -o "$deploy_user" -g www-data -m 2750 "$app_dir/shared"
 for path in storage storage/app storage/app/private storage/app/private/journal-uploads \
-  storage/app/private/livewire-tmp storage/app/public storage/app/public/journals \
+  storage/app/private/livewire-tmp storage/app/private/temporary-file-reviews storage/app/public storage/app/public/journals \
   storage/framework storage/framework/cache storage/framework/cache/data \
   storage/framework/sessions storage/fonts storage/logs; do
   directory="$app_dir/shared/$path"
